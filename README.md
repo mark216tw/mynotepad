@@ -4,7 +4,7 @@
 [![.NET](https://img.shields.io/badge/.NET-10-512BD4.svg)](https://dotnet.microsoft.com/download/dotnet/10.0)
 [![Platform](https://img.shields.io/badge/Windows-11%20x64%20%7C%20arm64-0078D4.svg)](https://www.microsoft.com/windows/windows-11)
 
-`mynotepad` 是一款輕薄、啟動迅速的 Windows 純文字編輯器，操作風格接近 Notepad++。以 **.NET 10 + WinForms + Scintilla5.NET** 建置，主打「**開了就寫、關了不問、再開都在**」的編輯體驗。
+`mynotepad` 是一款輕薄、啟動迅速的 Windows 純文字編輯器。以 **.NET 10 + WinForms + Scintilla5.NET** 建置，主打「**開了就寫、關了不問、再開都在**」的編輯體驗。
 
 > 目前版本：**v1.1.1**　·　平台：Windows 11（build 22000 以上）　·　架構：x64 / arm64
 
