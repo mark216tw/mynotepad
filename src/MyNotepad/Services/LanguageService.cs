@@ -82,6 +82,18 @@ public static class LanguageService
         return match?.Id ?? "text";
     }
 
+    public static string GetLineCommentPrefix(string? languageId)
+    {
+        return (languageId ?? "text").ToLowerInvariant() switch
+        {
+            "csharp" or "cpp" or "javascript" or "java" or "go" or "rust" or "php" or "json" or "css" => "//",
+            "python" or "yaml" or "shell" or "powershell" or "ini" => "#",
+            "sql" => "--",
+            "batch" => "REM",
+            _ => "//"
+        };
+    }
+
     public static void ApplyLanguage(Scintilla editor, string languageId, ThemePalette palette, bool isLargeFileMode)
     {
         var lang = isLargeFileMode ? Languages[0] : GetById(languageId);

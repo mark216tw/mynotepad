@@ -7,12 +7,8 @@ namespace MyNotepad.Services;
 public sealed class SessionService
 {
     private const int MaxClosedTabs = 20;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
+    public const int MaxRecentFiles = 15;
+    public const int MaxSearchHistory = 20;
 
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
@@ -31,16 +27,21 @@ public sealed class SessionService
             if (File.Exists(_paths.SettingsFilePath))
             {
                 var json = File.ReadAllText(_paths.SettingsFilePath, Utf8NoBom);
-                var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
+                var loaded = JsonSerializer.Deserialize(json, AppJsonContext.Default.AppSettings);
                 if (loaded is not null)
                 {
+                    loaded.FavoriteFileLinks = SanitizeFavoriteFileLinks(loaded.FavoriteFileLinks);
+                    loaded.RecentFiles = SanitizeRecentFiles(loaded.RecentFiles);
+                    loaded.FindHistory = SanitizeSearchHistory(loaded.FindHistory);
+                    loaded.ReplaceHistory = SanitizeSearchHistory(loaded.ReplaceHistory);
                     return loaded;
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Fall back to default settings if corrupted
+            AppLogger.Error("Failed to load settings.json; preserving corrupted copy.", ex);
+            PreserveCorruptedFile(_paths.SettingsFilePath);
         }
 
         return new AppSettings();
@@ -48,9 +49,147 @@ public sealed class SessionService
 
     public void SaveSettings(AppSettings settings)
     {
+        settings.FavoriteFileLinks = SanitizeFavoriteFileLinks(settings.FavoriteFileLinks);
+        settings.RecentFiles = SanitizeRecentFiles(settings.RecentFiles);
+        settings.FindHistory = SanitizeSearchHistory(settings.FindHistory);
+        settings.ReplaceHistory = SanitizeSearchHistory(settings.ReplaceHistory);
         _paths.EnsureDirectories();
-        var json = JsonSerializer.Serialize(settings, JsonOptions);
+        var json = JsonSerializer.Serialize(settings, AppJsonContext.Default.AppSettings);
         WriteTextAtomic(_paths.SettingsFilePath, json);
+    }
+
+    public static List<FavoriteFileLink> SanitizeFavoriteFileLinks(IEnumerable<FavoriteFileLink>? links)
+    {
+        var result = new List<FavoriteFileLink>();
+        if (links is null)
+        {
+            return result;
+        }
+
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var link in links)
+        {
+            if (link is null || string.IsNullOrWhiteSpace(link.FilePath))
+            {
+                continue;
+            }
+
+            var trimmedPath = link.FilePath.Trim();
+            if (!seenPaths.Add(trimmedPath))
+            {
+                continue;
+            }
+
+            var trimmedName = link.Name?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(trimmedName))
+            {
+                trimmedName = Path.GetFileName(trimmedPath);
+                if (string.IsNullOrEmpty(trimmedName))
+                {
+                    trimmedName = trimmedPath;
+                }
+            }
+
+            result.Add(new FavoriteFileLink
+            {
+                Name = trimmedName,
+                FilePath = trimmedPath
+            });
+        }
+
+        return result;
+    }
+
+    public static List<string> SanitizeRecentFiles(IEnumerable<string>? paths, int maxCount = MaxRecentFiles)
+    {
+        var result = new List<string>();
+        if (paths is null || maxCount <= 0)
+        {
+            return result;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                continue;
+            }
+
+            var trimmed = path.Trim();
+            if (seen.Add(trimmed))
+            {
+                result.Add(trimmed);
+                if (result.Count >= maxCount)
+                {
+                    break;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    public static void RecordRecentFile(List<string> recentFiles, string filePath, int maxCount = MaxRecentFiles)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || maxCount <= 0)
+        {
+            return;
+        }
+
+        var trimmed = filePath.Trim();
+        recentFiles.RemoveAll(p => string.Equals(p, trimmed, StringComparison.OrdinalIgnoreCase));
+        recentFiles.Insert(0, trimmed);
+
+        if (recentFiles.Count > maxCount)
+        {
+            recentFiles.RemoveRange(maxCount, recentFiles.Count - maxCount);
+        }
+    }
+
+    public static List<string> SanitizeSearchHistory(IEnumerable<string>? entries, int maxCount = MaxSearchHistory)
+    {
+        var result = new List<string>();
+        if (entries is null || maxCount <= 0)
+        {
+            return result;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrEmpty(entry))
+            {
+                continue;
+            }
+
+            if (seen.Add(entry))
+            {
+                result.Add(entry);
+                if (result.Count >= maxCount)
+                {
+                    break;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    public static void RecordSearchHistory(List<string> history, string value, int maxCount = MaxSearchHistory)
+    {
+        if (string.IsNullOrEmpty(value) || maxCount <= 0)
+        {
+            return;
+        }
+
+        history.RemoveAll(item => string.Equals(item, value, StringComparison.Ordinal));
+        history.Insert(0, value);
+
+        if (history.Count > maxCount)
+        {
+            history.RemoveRange(maxCount, history.Count - maxCount);
+        }
     }
 
     public SessionState LoadSession()
@@ -60,16 +199,17 @@ public sealed class SessionService
             if (File.Exists(_paths.SessionFilePath))
             {
                 var json = File.ReadAllText(_paths.SessionFilePath, Utf8NoBom);
-                var loaded = JsonSerializer.Deserialize<SessionState>(json, JsonOptions);
+                var loaded = JsonSerializer.Deserialize(json, AppJsonContext.Default.SessionState);
                 if (loaded is not null)
                 {
                     return loaded;
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Fall back to empty session if corrupted
+            AppLogger.Error("Failed to load session.json; preserving corrupted copy.", ex);
+            PreserveCorruptedFile(_paths.SessionFilePath);
         }
 
         return new SessionState();
@@ -78,7 +218,7 @@ public sealed class SessionService
     public void SaveSession(SessionState state)
     {
         _paths.EnsureDirectories();
-        var json = JsonSerializer.Serialize(state, JsonOptions);
+        var json = JsonSerializer.Serialize(state, AppJsonContext.Default.SessionState);
         WriteTextAtomic(_paths.SessionFilePath, json);
     }
 
@@ -240,6 +380,23 @@ public sealed class SessionService
         {
             TryDeleteFile(tempPath);
             throw;
+        }
+    }
+
+    private static void PreserveCorruptedFile(string filePath)
+    {
+        try
+        {
+            if (File.Exists(filePath))
+            {
+                var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+                var backupPath = $"{filePath}.corrupted.{stamp}";
+                File.Copy(filePath, backupPath, overwrite: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"Could not preserve corrupted file '{filePath}'.", ex);
         }
     }
 

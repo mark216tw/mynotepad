@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Unicode;
 
 namespace MyNotepad.Services;
 
@@ -10,6 +11,10 @@ public readonly record struct DecodedFileResult(
 public static class EncodingService
 {
     private static bool _codePagesRegistered;
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+    private static readonly Encoding Utf8Bom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: false);
+    private static readonly Encoding Utf16LeBom = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+    private static readonly Encoding Utf16BeBom = new UnicodeEncoding(bigEndian: true, byteOrderMark: true);
 
     public static readonly string[] SupportedEncodings =
     [
@@ -40,15 +45,15 @@ public static class EncodingService
 
         return encodingName switch
         {
-            "UTF-8" => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false),
-            "UTF-8-BOM" => new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: false),
-            "UTF-16 LE" => new UnicodeEncoding(bigEndian: false, byteOrderMark: true),
-            "UTF-16 BE" => new UnicodeEncoding(bigEndian: true, byteOrderMark: true),
+            "UTF-8" => Utf8NoBom,
+            "UTF-8-BOM" => Utf8Bom,
+            "UTF-16 LE" => Utf16LeBom,
+            "UTF-16 BE" => Utf16BeBom,
             "Big5" => Encoding.GetEncoding(950),
             "GBK" => Encoding.GetEncoding(936),
             "Shift-JIS" => Encoding.GetEncoding(932),
             "Windows-1252" => Encoding.GetEncoding(1252),
-            _ => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false)
+            _ => Utf8NoBom
         };
     }
 
@@ -119,20 +124,14 @@ public static class EncodingService
     public static void WriteFile(string filePath, string content, string encodingName)
     {
         var encoding = GetEncodingByName(encodingName);
-        var preamble = encoding.GetPreamble();
-        var body = encoding.GetBytes(content);
-
         var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536))
+            using (var writer = new StreamWriter(fs, encoding, bufferSize: 65536))
             {
-                if (preamble.Length > 0)
-                {
-                    fs.Write(preamble, 0, preamble.Length);
-                }
-
-                fs.Write(body, 0, body.Length);
+                writer.Write(content);
+                writer.Flush();
                 fs.Flush(flushToDisk: true);
             }
 
@@ -190,17 +189,5 @@ public static class EncodingService
         };
     }
 
-    private static bool IsValidUtf8(byte[] bytes)
-    {
-        var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-        try
-        {
-            _ = strictUtf8.GetCharCount(bytes);
-            return true;
-        }
-        catch (DecoderFallbackException)
-        {
-            return false;
-        }
-    }
+    private static bool IsValidUtf8(ReadOnlySpan<byte> bytes) => Utf8.IsValid(bytes);
 }

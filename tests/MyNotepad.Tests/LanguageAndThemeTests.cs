@@ -56,12 +56,28 @@ public sealed class LanguageAndThemeTests
         }
     }
 
+    [Theory]
+    [InlineData("csharp", "//")]
+    [InlineData("javascript", "//")]
+    [InlineData("python", "#")]
+    [InlineData("yaml", "#")]
+    [InlineData("powershell", "#")]
+    [InlineData("sql", "--")]
+    [InlineData("batch", "REM")]
+    [InlineData("text", "//")]
+    [InlineData(null, "//")]
+    public void GetLineCommentPrefixReturnsExpectedToken(string? languageId, string expectedPrefix)
+    {
+        Assert.Equal(expectedPrefix, LanguageService.GetLineCommentPrefix(languageId));
+    }
+
     [Fact]
     public void AppSettingsDefaultsMatchSpecification()
     {
         var settings = new AppSettings();
         Assert.Equal("System", settings.DisplayMode);
         Assert.Equal("classic-blue", settings.ThemeColor);
-        Assert.Equal("Courier New", settings.FontFamily);
+        Assert.Contains(settings.FontFamily, new[] { "Cascadia Mono", "Consolas", "Courier New" });
+        Assert.Equal(AppSettings.DetectDefaultFontFamily(), settings.FontFamily);
     }
 }

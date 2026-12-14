@@ -4,101 +4,228 @@ namespace MyNotepad.UI;
 
 public sealed class FindReplaceDialog : Form
 {
-    private readonly TextBox _findBox;
-    private readonly TextBox _replaceBox;
+    private readonly ComboBox _findBox;
+    private readonly ComboBox _replaceBox;
     private readonly CheckBox _matchCaseCheck;
     private readonly CheckBox _wholeWordCheck;
     private readonly CheckBox _wrapAroundCheck;
+    private readonly CheckBox _inSelectionCheck;
     private readonly RadioButton _normalModeRadio;
     private readonly RadioButton _extendedModeRadio;
     private readonly RadioButton _regexModeRadio;
     private readonly Label _statusLabel;
     private readonly List<Control> _themedButtons = [];
+    private ThemePalette _palette;
 
     public event Action<SearchOptions>? FindNextRequested;
     public event Action<SearchOptions>? FindPreviousRequested;
     public event Action<SearchOptions, string>? ReplaceRequested;
-    public event Action<SearchOptions, string, bool>? ReplaceAllRequested;
+    public event Action<SearchOptions, string, bool, bool>? ReplaceAllRequested;
     public event Action<SearchOptions, bool>? FindAllRequested;
     public event Action<SearchOptions>? MarkAllRequested;
     public event Action? ClearMarksRequested;
 
-    public FindReplaceDialog(ThemePalette palette)
+    public FindReplaceDialog(
+        ThemePalette palette,
+        IReadOnlyList<string>? findHistory = null,
+        IReadOnlyList<string>? replaceHistory = null)
     {
+        _palette = palette;
         Text = "尋找與取代";
-        FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        FormBorderStyle = FormBorderStyle.SizableToolWindow;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(534, 304);
+        MinimumSize = new Size(560, 355);
+        ClientSize = new Size(576, 340);
         Font = new Font("Segoe UI", 9f);
         KeyPreview = true;
 
-        var lblFind = new Label { Text = "尋找目標:", Location = new Point(14, 17), AutoSize = true };
-        _findBox = new TextBox { Location = new Point(92, 14), Width = 294 };
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 2,
+            Padding = new Padding(12, 10, 12, 8)
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var lblReplace = new Label { Text = "取代為:", Location = new Point(14, 50), AutoSize = true };
-        _replaceBox = new TextBox { Location = new Point(92, 47), Width = 294 };
+        // Left column: inputs, checkboxes, search mode, mark buttons
+        var leftPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            Margin = new Padding(0, 0, 10, 0)
+        };
+        leftPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        leftPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        leftPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        leftPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        leftPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var btnFindNext = CreateButton("找下一個 (F3)", new Point(398, 12), 124);
-        var btnFindPrev = CreateButton("找上一個", new Point(398, 48), 124);
-        var btnReplace = CreateButton("取代", new Point(398, 84), 124);
-        var btnReplaceAll = CreateButton("全部取代", new Point(398, 120), 124);
-        var btnReplaceAllTabs = CreateButton("全部頁簽取代", new Point(398, 156), 124);
-        var btnFindAllDoc = CreateButton("列出本頁結果", new Point(398, 192), 124);
-        var btnFindAllTabs = CreateButton("列出全部頁簽", new Point(398, 228), 124);
+        var inputGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 2,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        inputGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        inputGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        var btnMarkAll = CreateButton("標記全部", new Point(14, 228), 104);
-        var btnClearMarks = CreateButton("清除標記", new Point(126, 228), 104);
+        var lblFind = new Label
+        {
+            Text = "尋找目標：",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 6, 8)
+        };
+        _findBox = new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDown,
+            FlatStyle = FlatStyle.Flat,
+            Margin = new Padding(0, 0, 0, 8)
+        };
 
-        _matchCaseCheck = new CheckBox { Text = "區分大小寫", AutoSize = true, Margin = new Padding(0, 4, 14, 0) };
-        _wholeWordCheck = new CheckBox { Text = "全字拼寫須符合", AutoSize = true, Margin = new Padding(0, 4, 14, 0) };
-        _wrapAroundCheck = new CheckBox { Text = "循環搜尋", AutoSize = true, Checked = true, Margin = new Padding(0, 4, 0, 0) };
+        var lblReplace = new Label
+        {
+            Text = "取代為：",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 6, 4)
+        };
+        _replaceBox = new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDown,
+            FlatStyle = FlatStyle.Flat,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+
+        inputGrid.Controls.Add(lblFind, 0, 0);
+        inputGrid.Controls.Add(_findBox, 1, 0);
+        inputGrid.Controls.Add(lblReplace, 0, 1);
+        inputGrid.Controls.Add(_replaceBox, 1, 1);
+
+        _matchCaseCheck = new CheckBox { Text = "區分大小寫", AutoSize = true, Margin = new Padding(0, 2, 12, 4) };
+        _wholeWordCheck = new CheckBox { Text = "全字拼寫須符合", AutoSize = true, Margin = new Padding(0, 2, 12, 4) };
+        _wrapAroundCheck = new CheckBox { Text = "循環搜尋", AutoSize = true, Checked = true, Margin = new Padding(0, 2, 12, 4) };
+        _inSelectionCheck = new CheckBox { Text = "僅在選取範圍內取代", AutoSize = true, Margin = new Padding(0, 2, 0, 4) };
 
         var optionsPanel = new FlowLayoutPanel
         {
-            Location = new Point(14, 82),
-            Size = new Size(376, 30),
+            Dock = DockStyle.Top,
+            AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Padding = Padding.Empty,
-            Margin = Padding.Empty
+            WrapContents = true,
+            Margin = new Padding(0, 0, 0, 8)
         };
-        optionsPanel.Controls.AddRange([_matchCaseCheck, _wholeWordCheck, _wrapAroundCheck]);
+        optionsPanel.Controls.AddRange([_matchCaseCheck, _wholeWordCheck, _wrapAroundCheck, _inSelectionCheck]);
 
         var modeGroup = new GroupBox
         {
             Text = "搜尋模式",
-            Location = new Point(14, 120),
-            Size = new Size(372, 92)
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Padding = new Padding(10, 6, 10, 8),
+            Margin = new Padding(0, 0, 0, 10)
         };
 
-        _normalModeRadio = new RadioButton { Text = "一般 (Normal)", Location = new Point(12, 26), AutoSize = true, Checked = true };
-        _extendedModeRadio = new RadioButton { Text = @"延伸 (\n, \r, \t)", Location = new Point(12, 56), AutoSize = true };
-        _regexModeRadio = new RadioButton { Text = "正規表示式 (Regex)", Location = new Point(180, 26), AutoSize = true };
+        var modeFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Margin = Padding.Empty
+        };
+        _normalModeRadio = new RadioButton { Text = "一般 (Normal)", AutoSize = true, Checked = true, Margin = new Padding(0, 2, 16, 2) };
+        _extendedModeRadio = new RadioButton { Text = @"延伸 (\n, \r, \t)", AutoSize = true, Margin = new Padding(0, 2, 16, 2) };
+        _regexModeRadio = new RadioButton { Text = "正規表示式 (Regex)", AutoSize = true, Margin = new Padding(0, 2, 0, 2) };
+        modeFlow.Controls.AddRange([_normalModeRadio, _extendedModeRadio, _regexModeRadio]);
+        modeGroup.Controls.Add(modeFlow);
 
-        modeGroup.Controls.AddRange([_normalModeRadio, _extendedModeRadio, _regexModeRadio]);
+        var markFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        var btnMarkAll = CreateButton("標記全部", 104);
+        var btnClearMarks = CreateButton("清除標記", 104);
+        btnMarkAll.Margin = new Padding(0, 0, 8, 0);
+        btnClearMarks.Margin = Padding.Empty;
+        markFlow.Controls.AddRange([btnMarkAll, btnClearMarks]);
+
+        leftPanel.Controls.Add(inputGrid, 0, 0);
+        leftPanel.Controls.Add(optionsPanel, 0, 1);
+        leftPanel.Controls.Add(modeGroup, 0, 2);
+        leftPanel.Controls.Add(markFlow, 0, 3);
+
+        // Right column: action buttons
+        var rightButtons = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 7,
+            Margin = Padding.Empty
+        };
+        rightButtons.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var btnFindNext = CreateButton("找下一個 (F3)", 132);
+        var btnFindPrev = CreateButton("找上一個", 132);
+        var btnReplace = CreateButton("取代", 132);
+        var btnReplaceAll = CreateButton("全部取代", 132);
+        var btnReplaceAllTabs = CreateButton("全部頁簽取代", 132);
+        var btnFindAllDoc = CreateButton("列出本頁結果", 132);
+        var btnFindAllTabs = CreateButton("列出全部頁簽", 132);
+
+        Button[] actionBtns = [btnFindNext, btnFindPrev, btnReplace, btnReplaceAll, btnReplaceAllTabs, btnFindAllDoc, btnFindAllTabs];
+        for (var i = 0; i < actionBtns.Length; i++)
+        {
+            actionBtns[i].Margin = new Padding(0, 0, 0, i == actionBtns.Length - 1 ? 0 : 6);
+            rightButtons.Controls.Add(actionBtns[i], 0, i);
+        }
 
         _statusLabel = new Label
         {
             Text = string.Empty,
-            Location = new Point(14, 272),
-            Size = new Size(508, 22),
-            AutoEllipsis = true
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            Height = 22,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(0, 6, 0, 0)
         };
 
-        Controls.AddRange([
-            lblFind, _findBox, lblReplace, _replaceBox,
-            optionsPanel,
-            modeGroup, _statusLabel,
-            btnFindNext, btnFindPrev, btnReplace, btnReplaceAll, btnReplaceAllTabs,
-            btnFindAllDoc, btnFindAllTabs, btnMarkAll, btnClearMarks
-        ]);
+        root.Controls.Add(leftPanel, 0, 0);
+        root.Controls.Add(rightButtons, 1, 0);
+        root.Controls.Add(_statusLabel, 0, 1);
+        root.SetColumnSpan(_statusLabel, 2);
+        Controls.Add(root);
+
+        if (findHistory is not null)
+        {
+            LoadHistory(_findBox, findHistory);
+        }
+
+        if (replaceHistory is not null)
+        {
+            LoadHistory(_replaceBox, replaceHistory);
+        }
 
         btnFindNext.Click += (_, _) => FindNextRequested?.Invoke(GetOptions());
         btnFindPrev.Click += (_, _) => FindPreviousRequested?.Invoke(GetOptions());
         btnReplace.Click += (_, _) => ReplaceRequested?.Invoke(GetOptions(), _replaceBox.Text);
-        btnReplaceAll.Click += (_, _) => ReplaceAllRequested?.Invoke(GetOptions(), _replaceBox.Text, false);
-        btnReplaceAllTabs.Click += (_, _) => ReplaceAllRequested?.Invoke(GetOptions(), _replaceBox.Text, true);
+        btnReplaceAll.Click += (_, _) => ReplaceAllRequested?.Invoke(GetOptions(), _replaceBox.Text, false, _inSelectionCheck.Checked);
+        btnReplaceAllTabs.Click += (_, _) => ReplaceAllRequested?.Invoke(GetOptions(), _replaceBox.Text, true, false);
         btnFindAllDoc.Click += (_, _) => FindAllRequested?.Invoke(GetOptions(), false);
         btnFindAllTabs.Click += (_, _) => FindAllRequested?.Invoke(GetOptions(), true);
         btnMarkAll.Click += (_, _) => MarkAllRequested?.Invoke(GetOptions());
@@ -137,6 +264,7 @@ public sealed class FindReplaceDialog : Form
             }
         };
 
+        HandleCreated += (_, _) => ThemeService.ApplyTitleBarTheme(Handle, _palette.IsDark);
         ApplyTheme(palette);
     }
 
@@ -156,12 +284,24 @@ public sealed class FindReplaceDialog : Form
             WrapAround: _wrapAroundCheck.Checked);
     }
 
-    public void FocusFind(string? initialText = null, bool focusReplace = false)
+    public void RecordFindHistory(string pattern)
+    {
+        PrependComboItem(_findBox, pattern);
+    }
+
+    public void RecordReplaceHistory(string replacement)
+    {
+        PrependComboItem(_replaceBox, replacement);
+    }
+
+    public void FocusFind(string? initialText = null, bool focusReplace = false, bool hasMultiLineSelection = false)
     {
         if (!string.IsNullOrEmpty(initialText) && !initialText.Contains('\n') && !initialText.Contains('\r'))
         {
             _findBox.Text = initialText;
         }
+
+        _inSelectionCheck.Checked = hasMultiLineSelection;
 
         if (focusReplace)
         {
@@ -182,31 +322,11 @@ public sealed class FindReplaceDialog : Form
 
     public void ApplyTheme(ThemePalette palette)
     {
+        _palette = palette;
         BackColor = palette.SurfaceBack;
         ForeColor = palette.TextPrimary;
 
-        foreach (Control c in Controls)
-        {
-            if (c is TextBox tb)
-            {
-                tb.BackColor = palette.EditorBack;
-                tb.ForeColor = palette.TextPrimary;
-            }
-            else if (c is GroupBox or Panel)
-            {
-                c.BackColor = palette.SurfaceBack;
-                c.ForeColor = palette.TextPrimary;
-                foreach (Control child in c.Controls)
-                {
-                    child.ForeColor = palette.TextPrimary;
-                }
-            }
-            else if (c is Label or CheckBox)
-            {
-                c.ForeColor = palette.TextPrimary;
-            }
-        }
-
+        ApplyThemeRecursive(this, palette);
         _statusLabel.ForeColor = palette.TextMuted;
 
         foreach (var btn in _themedButtons.OfType<Button>())
@@ -220,18 +340,83 @@ public sealed class FindReplaceDialog : Form
         {
             ThemeService.ApplyTitleBarTheme(Handle, palette.IsDark);
         }
-        else
+    }
+
+    private static void ApplyThemeRecursive(Control parent, ThemePalette palette)
+    {
+        foreach (Control c in parent.Controls)
         {
-            HandleCreated += (_, _) => ThemeService.ApplyTitleBarTheme(Handle, palette.IsDark);
+            if (c is ComboBox cb)
+            {
+                cb.BackColor = palette.EditorBack;
+                cb.ForeColor = palette.TextPrimary;
+            }
+            else if (c is TextBox tb)
+            {
+                tb.BackColor = palette.EditorBack;
+                tb.ForeColor = palette.TextPrimary;
+            }
+            else if (c is GroupBox or Panel or TableLayoutPanel or FlowLayoutPanel)
+            {
+                c.BackColor = palette.SurfaceBack;
+                c.ForeColor = palette.TextPrimary;
+                ApplyThemeRecursive(c, palette);
+            }
+            else if (c is Label or CheckBox or RadioButton)
+            {
+                c.ForeColor = palette.TextPrimary;
+            }
         }
     }
 
-    private Button CreateButton(string text, Point location, int width)
+    private static void LoadHistory(ComboBox box, IReadOnlyList<string> history)
+    {
+        box.BeginUpdate();
+        box.Items.Clear();
+        foreach (var item in history)
+        {
+            if (!string.IsNullOrEmpty(item))
+            {
+                box.Items.Add(item);
+            }
+        }
+
+        box.EndUpdate();
+    }
+
+    private static void PrependComboItem(ComboBox box, string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        var currentText = box.Text;
+        for (var i = box.Items.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(box.Items[i]?.ToString(), value, StringComparison.Ordinal))
+            {
+                box.Items.RemoveAt(i);
+            }
+        }
+
+        box.Items.Insert(0, value);
+        while (box.Items.Count > SessionService.MaxSearchHistory)
+        {
+            box.Items.RemoveAt(box.Items.Count - 1);
+        }
+
+        if (!string.Equals(box.Text, currentText, StringComparison.Ordinal))
+        {
+            box.Text = currentText;
+        }
+    }
+
+    private Button CreateButton(string text, int width)
     {
         var btn = new Button
         {
             Text = text,
-            Location = location,
             Size = new Size(width, 30),
             FlatStyle = FlatStyle.Flat,
             TextAlign = ContentAlignment.MiddleCenter,

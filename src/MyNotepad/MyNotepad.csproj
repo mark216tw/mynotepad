@@ -4,6 +4,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>mynotepad</AssemblyName>
     <RootNamespace>MyNotepad</RootNamespace>
+    <Product>MyNotepad</Product>
+    <AssemblyTitle>MyNotepad</AssemblyTitle>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ForceDesignerDpiUnaware>false</ForceDesignerDpiUnaware>
     <ApplicationIcon>Assets\mynotepad.ico</ApplicationIcon>

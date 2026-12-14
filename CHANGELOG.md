@@ -1,5 +1,71 @@
 # Changelog
 
+## [1.6.0] - 2026-12-14
+### Added
+- **選取同詞自動高亮（Smart Highlighting）**：選取單一字詞（長度 ≥ 2）時，以 80ms 防抖自動高亮文件中所有相同出現位置（大檔模式自動停用）。
+- **主題化中文編輯器右鍵選單**：取代 Scintilla 原生英文選單，跟隨目前深淺色與主題配色，並整合切換行註解、複製目前行、選取下一個相同詞、書籤、大小寫轉換與 JSON／XML 格式化。
+- **行註解切換與多游標選詞**：新增 `Ctrl+/` 依目前語法自動切換行註解（`//`、`#`、`--`、`REM`），以及 `Alt+J`（選取下一個相同詞）與 `Ctrl+Shift+L`（選取全部相同詞）。
+- **搜尋與取代體驗升級**：新增搜尋／取代歷史紀錄（持久化最近 20 筆）、改為高 DPI 友善的 `TableLayoutPanel` 版面、新增「僅在選取範圍內取代」選項與「第 X / N 筆」即時統計；搜尋結果面板上方加入可拖曳 `Splitter` 並支援右鍵複製結果。
+- **非阻塞外部變更通知條與 Log 監控（Tail）模式**：檔案在外部被修改或刪除時改以編輯器上方橫條提示，不再彈出阻塞式對話框；新增「檔案 → 監控檔案變化 (Tail)」每秒自動追蹤更新並捲動至檔尾。
+- **頁簽快速切換快捷鍵**：新增 `Ctrl+1` ~ `Ctrl+8` 切換對應頁簽、`Ctrl+9` 跳至最後一個頁簽。
+
+### Changed
+- **一般／延伸模式原生搜尋零配置**：`SearchCoordinator` 於 `Normal`／`Extended` 模式改用 Scintilla 原生 `SearchInTarget`，避免每次按 `F3` 配置整份文件的 UTF-16 字串；同步修正 Regex 單筆取代在 lookbehind／錨點情境下的比對問題。
+- **精準未儲存狀態追蹤**：整合 Scintilla `SavePointReached`／`SavePointLeft`，按 `Ctrl+Z` 復原回存檔狀態時自動清除未儲存圓點。
+- **狀態列快捷選單強化**：換行、編碼與語法快捷選單即時勾選目前項目，並於編碼選單補上「以指定編碼重新載入」子選單。
+
+### Fixed
+- 修正「關於 MyNotepad」視窗原本讀取 `AssemblyVersion` 導致修訂版號不符的問題，改讀 `AssemblyInformationalVersion`。
+- 修正 `ChooseFontDialog` 建立暫時 `Font` 物件未釋放與 `FindReplaceDialog.ApplyTheme` 重複掛載 `HandleCreated` 的細節問題，並將 `README.md` 版本同步至 `v1.6.0`。
+
+## [1.5.1] - 2026-12-14
+### Fixed
+- 修正「偏好設定 → 一般設定」中「大檔案精簡模式門檻 (MB)」標題與數值輸入欄重疊的問題：改用 `TableLayoutPanel` 自動配置欄位寬度與間距，避免不同字型或高 DPI 縮放時發生重疊。
+
+## [1.5.0] - 2026-12-14
+### Changed
+- **搜尋、標記與選取效能優化**：`MarkAll` 改為單次 $O(N)$ 線性掃描換算 UTF-8 byte 範圍、`FindPrevious` 改用 `RegexOptions.RightToLeft` 提早中止，且搜尋游標換算與狀態列選取字數改直接呼叫 Scintilla 原生 `SCI_COUNTCODEUNITS`（零字串配置）。
+- **背景非同步備份佇列**：新增 `BackupCoordinator`（基於 `System.Threading.Channels`），將自動暫存、會話與設定檔寫入移出 UI 執行緒並維持嚴格寫入順序，關閉時完整沖刷。
+- **冷啟動與大檔讀寫優化**：導入 `System.Text.Json` Source Generation（`AppJsonContext`）；`EncodingService` 改用 SIMD 加速的 `Utf8.IsValid` 與串流 `StreamWriter` 寫檔，並快取常用 `Encoding` 實例。
+- **架構重構與高頻事件減載**：自 `MainForm` 抽出 `DocumentWorkspace`、`SearchCoordinator` 與 `MainForm.Menus.cs`；行號寬度僅在位數變更時重算，語言選單核取僅於切頁或變更語言時更新。
+- **資源控管與可靠性強化**：動態 `ContextMenuStrip` 關閉後自動 `Dispose`；為未修改之背景檔案頁簽加入 LRU 編輯器回收上限（預設 20 個）；`FileWatcherService` 改以路徑鍵值取代無界集合；Named Pipe 啟用 `PipeOptions.CurrentUserOnly`。
+
+### Added
+- **全域錯誤日誌與設定檔損毀保護**：新增 `AppLogger`（輪替寫入 `logs/app.log`）與 `Program.cs` 全域未處理例外攔截（崩潰前自動緊急備份）；`settings.json`／`session.json` 損毀時自動保留 `.corrupted.<timestamp>` 複本。
+
+## [1.4.0] - 2026-12-14
+### Added
+- **未存檔頁簽重新命名與釘選頁簽（Pin）**：右鍵或雙擊暫存頁簽可自訂名稱；釘選頁簽固定於最左側、隱藏關閉按鈕並防誤關（`Ctrl+W`／中鍵／關閉其他／關閉右側頁簽皆自動保護），重開後完整還原。
+- **頁簽列 Tooltip、總覽下拉按鈕（`v`）與雙擊新增**：滑鼠懸停顯示完整路徑與狀態；右側新增頁簽總覽下拉選單；雙擊頁簽列空白處新增頁簽。
+- **快速切換面板（`Ctrl+P`）**：即時關鍵字篩選所有已開啟頁簽、常用檔案連結與最近開啟的檔案。
+- **最近開啟的檔案（Recent Files）**：於「檔案 → 最近開啟的檔案」自動記錄最近開啟／儲存的 15 個檔案，支援一鍵開啟與清除紀錄。
+- **工具列常用檔案連結下拉按鈕**：於工具列新增星形下拉按鈕，一鍵快速開啟常用檔案或將目前檔案加入連結。
+- **純文字整理與格式化工具（「編輯」選單）**：新增行處理（升／降冪排序、移除重複行、移除空白行、清除行尾空白）與 JSON／XML 格式化／壓縮，並支援 `Ctrl+點擊` 直接以瀏覽器開啟文章中的 `http(s)://` 網址。
+
+### Changed
+- **狀態列互動化與中文字數統計**：點擊 `Ln/Col` 直接開啟跳至行號（`Ctrl+G`）、點擊縮放百分比重設為 `100%`；選取文字時改顯示字元數與選取行數。
+- **Windows 11 預設字型升級**：新建設定檔時優先自動偵測 `Cascadia Mono`／`Consolas`，再退回 `Courier New`。
+
+## [1.3.2] - 2026-12-14
+### Fixed
+- 修正主選單 OEM 快捷鍵顯示文字：將「偏好設定」的 `Ctrl+Oemcomma` 改顯示為 `Ctrl+,`，並同步將「放大／縮小」的 `Ctrl+Oemplus`、`Ctrl+OemMinus` 改顯示為 `Ctrl++`、`Ctrl+-`。
+
+## [1.3.1] - 2026-12-14
+### Changed
+- 應用程式名稱統一改為 `MyNotepad`（含視窗標題、對話框、關於視窗、檔案總管右鍵選單與執行檔產品名稱）。
+- 重繪多解析度應用程式圖示：改為透明無底色、筆記本置中並略微加寬、加入由下往上的淺藍漸層色，且鉛筆完全位於筆記本範圍內不突出。
+
+## [1.3.0] - 2026-12-14
+### Added
+- 支援 Windows 檔案總管滑鼠右鍵選單（「以 mynotepad 開啟」），支援多檔選取與應用程式圖示，寫入目前使用者登錄檔且免系統管理員權限。
+- 於「設定」選單與「設定 → 偏好設定 → 一般設定」提供「加入檔案總管右鍵選單」開關，並支援攜帶式移動後自動偵測並更新執行檔路徑。
+
+## [1.2.0] - 2026-12-14
+### Added
+- 系統選單新增「設定」→「偏好設定...」（`Ctrl+,`），提供「常用檔案連結」與「一般設定」分頁。
+- 新增「常用檔案連結設定」：支援透過檔案總管批次新增、手動新增、編輯顯示名稱與路徑、調整排序及移除，設定持久化於 `settings.json`。
+- 「檔案」選單新增「常用檔案連結」子選單，支援一鍵快速開啟常用檔案，並可將目前開啟中的檔案加入常用連結。
+
 ## [1.1.1] - 2026-12-10
 ### Added
 - 專案文件：新增繁體中文 `docs/USAGE.md`、`docs/ARCHITECTURE.md`、`docs/DESIGN.md`、`docs/BUILD.md`、`docs/FAQ.md` 與 `LICENSE`（MIT）。

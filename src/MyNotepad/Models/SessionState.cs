@@ -14,6 +14,7 @@ public sealed class SessionTabRecord
     public string Title { get; set; } = "new 1";
     public string? FilePath { get; set; }
     public bool IsDirty { get; set; }
+    public bool IsPinned { get; set; }
     public bool HasBackup { get; set; }
     public string EncodingName { get; set; } = "UTF-8";
     public string EolMode { get; set; } = "CRLF";
@@ -29,6 +30,7 @@ public sealed class ClosedTabRecord
     public string Title { get; set; } = "new 1";
     public string? FilePath { get; set; }
     public bool WasDirty { get; set; }
+    public bool WasPinned { get; set; }
     public bool HasTrashBackup { get; set; }
     public string EncodingName { get; set; } = "UTF-8";
     public string EolMode { get; set; } = "CRLF";

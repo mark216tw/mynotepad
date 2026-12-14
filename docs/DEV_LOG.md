@@ -1,5 +1,151 @@
 # 開發過程紀錄
 
+## 2026-12-14 - v1.6.0
+
+### 目標
+執行全方位的日常編輯體感、搜尋效能與操作細節優化：導入 Smart Highlighting、SavePoint 精準未儲存追蹤、主題化中文右鍵選單、行註解與多游標選詞、原生搜尋零配置與歷史紀錄、非阻塞外部變更通知條與 Tail 監控模式，以及多項 Quick Wins。
+
+### 變更
+- `src/MyNotepad/UI/ScintillaEditorFactory.cs`：新增 `SmartHighlightIndicatorIndex`、`UpdateSmartHighlight`、`SelectNextOccurrence`、`SelectAllOccurrences`，停用原生英文右鍵選單並清除 `Ctrl+/`、`Alt+J`、`Ctrl+Shift+L` 控制字元快捷鍵。
+- `src/MyNotepad/Services/LanguageService.cs`、`src/MyNotepad/Services/TextTransformService.cs`：新增 `GetLineCommentPrefix` 與保留縮排／換行的 `ToggleLineComments`。
+- `src/MyNotepad/UI/SearchCoordinator.cs`、`src/MyNotepad/UI/FindReplaceDialog.cs`、`src/MyNotepad/UI/SearchResultsPanel.cs`：`Normal`/`Extended` 改用 Scintilla 原生 `SearchInTarget` 並附帶第 X/N 筆統計；修正 Regex 單筆取代錨點／lookbehind；重寫 `FindReplaceDialog` 為 `TableLayoutPanel` + `ComboBox` 歷史紀錄 + 僅在選取範圍內取代；搜尋結果面板支援右鍵複製與拖曳高度 `Splitter`。
+- `src/MyNotepad/UI/ExternalChangeBar.cs`、`src/MyNotepad/Models/TabDocument.cs`、`src/MyNotepad/Models/AppSettings.cs`、`src/MyNotepad/Services/SessionService.cs`：新增非阻塞外部變更通知條、Tail 監控狀態與搜尋／取代歷史持久化。
+- `src/MyNotepad/UI/MainForm.cs`、`src/MyNotepad/UI/MainForm.Menus.cs`：整合上述所有功能、SavePoint 追蹤、主題中文編輯器右鍵選單、`Ctrl+1~9` 切頁、狀態列選單核取狀態、修正「關於」版本讀取與 `ChooseFontDialog` 字型釋放。
+- `tests/MyNotepad.Tests/`：新增行註解切換、語言註解前綴與搜尋歷史持久化單元測試。
+- `Directory.Build.props`、`README.md`、`CHANGELOG.md`：版本更新至 `1.6.0`。
+
+### 問題與解法
+- `FindReplaceDialog` 原先以固定座標配置，且在 `ApplyTheme` 內於 Handle 建立前重複掛載 `HandleCreated` → 改為 `TableLayoutPanel` 響應式版面並在建構式單次訂閱 `HandleCreated`。
+
+### 待辦
+- 無。
+
+## 2026-12-14 - v1.5.1
+
+### 目標
+修正「偏好設定 → 一般設定」中「大檔案精簡模式門檻 (MB)」標題文字與數值輸入欄位重疊的問題。
+
+### 變更
+- `src/MyNotepad/UI/PreferencesDialog.cs`：將 `_generalPage` 的固定座標配置改為雙欄 `TableLayoutPanel`（左側標籤欄 `SizeType.AutoSize`、右側輸入欄 `SizeType.Percent`），並於容器啟用 `AutoScroll` 與自動換行提示文字。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.5.1`。
+
+### 問題與解法
+- 原本 `_tabWidthInput` 與 `_largeFileThresholdInput` 寫死 `Location = new Point(200, ...)`，中文字型或高 DPI 縮放時「大檔案精簡模式門檻 (MB)：」寬度超過 200px 導致與輸入框重疊 → 改用 `TableLayoutPanel` 依最寬標籤自動撐開欄寬，徹底避免重疊。
+
+### 待辦
+- 無。
+
+## 2026-12-14 - v1.5.0
+
+### 目標
+全面執行底層技術與架構優化：消除搜尋／標記／選取的高配置與 $O(N \times M)$ 瓶頸、將自動備份移出 UI 執行緒、導入 JSON Source Generation 與 SIMD UTF-8 驗證、拆解 `MainForm`、修正 GDI/HWND 資源釋放與新增崩潰日誌／損毀保護。
+
+### 變更
+- `src/MyNotepad/Services/AppJsonContext.cs`、`src/MyNotepad/Services/SessionService.cs`、`src/MyNotepad/Services/SingleInstanceService.cs`：導入 `System.Text.Json` Source Generation，並於設定／會話反序列化失敗時保留 `.corrupted.<timestamp>` 複本；Named Pipe 加上 `PipeOptions.CurrentUserOnly`。
+- `src/MyNotepad/Services/EncodingService.cs`：改用 `System.Text.Unicode.Utf8.IsValid`、快取常用 `Encoding` 實例，並改用 `StreamWriter` 串流寫檔降低大檔記憶體峰值。
+- `src/MyNotepad/Services/SearchEngine.cs`、`src/MyNotepad/UI/SearchCoordinator.cs`：`FindPrevious` 改用 `RegexOptions.RightToLeft`；新增線性時間 `MapMatchesToUtf8ByteRanges`；改用 Scintilla 原生 `SCI_COUNTCODEUNITS`（2715）免配置換算 UTF-16 字元數。
+- `src/MyNotepad/Services/BackupCoordinator.cs`：以單一消費者 `Channel<WorkItem>` 將備份／會話／設定寫入序列化至背景執行緒，關閉時 `FlushAndComplete()`。
+- `src/MyNotepad/Services/DocumentWorkspace.cs`、`src/MyNotepad/UI/MainForm.cs`、`src/MyNotepad/UI/MainForm.Menus.cs`：抽出頁簽工作區管理（含未修改背景頁簽 LRU 編輯器回收）、搜尋協調者與選單／工具列 partial 檔；修正動態 `ContextMenuStrip` 釋放、行號位數快取與狀態列高頻更新。
+- `src/MyNotepad/Services/AppPaths.cs`、`src/MyNotepad/Services/AppLogger.cs`、`src/MyNotepad/Services/FileWatcherService.cs`、`src/MyNotepad/Program.cs`：新增 `logs/app.log` 輪替日誌、全域例外攔截與緊急備份，並修正 `FileWatcherService` 追蹤集合無界成長。
+- `tests/MyNotepad.Tests/DocumentWorkspaceTests.cs`、`tests/MyNotepad.Tests/BackupCoordinatorTests.cs`、`tests/MyNotepad.Tests/SearchEngineTests.cs`：新增單元測試，全數 67 項測試通過。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.5.0`。
+
+### 問題與解法
+- `Scintilla5.NET` 未直接封裝 `CountCharacters` 方法 → 於 `ScintillaEditorFactory.CountUtf16CodeUnits` 改以 `DirectMessage(2715, ...)`（`SCI_COUNTCODEUNITS`）精準且零配置取得與 .NET `string` 一致的 UTF-16 code unit 數量。
+- 啟動時發生 `InvalidOperationException`（建立控制項後不可呼叫 `Application.SetUnhandledExceptionMode`）→ 將 `SetUnhandledExceptionMode` 移至 `new MainForm(...)` 之前呼叫。
+
+### 待辦
+- 無。
+
+## 2026-12-14 - v1.4.0
+
+### 目標
+全面強化介面操作體驗與日常編輯效率：實作頁簽釘選與暫存重新命名、頁簽列 Tooltip 與總覽清單、`Ctrl+P` 快速切換、最近開啟的檔案、工具列常用連結下拉鈕、狀態列互動與中文字數統計、Windows 11 預設字型升級、純文字行處理／JSON & XML 格式化及 `Ctrl+點擊` 開啟網址。
+
+### 變更
+- `src/MyNotepad/Models/TabDocument.cs`、`src/MyNotepad/Models/SessionState.cs`、`src/MyNotepad/Models/AppSettings.cs`、`src/MyNotepad/Services/SessionService.cs`：新增頁簽 `IsPinned` 持久化、`RecentFiles` 紀錄與正規化，以及 Windows 11 預設等寬字型偵測（`Cascadia Mono` → `Consolas` → `Courier New`）。
+- `src/MyNotepad/Services/TextTransformService.cs`：新增行排序、去重、去空白行、去行尾空白、JSON／XML 格式化與壓縮（保留中文字元不轉義），以及網址範圍解析。
+- `src/MyNotepad/UI/CustomTabStrip.cs`：新增釘選圖示與防誤關保護、懸停完整路徑 Tooltip、右側頁簽總覽下拉鈕（`v`）、雙擊暫存頁簽重新命名與雙擊空白新增頁簽。
+- `src/MyNotepad/UI/RenameTabDialog.cs`、`src/MyNotepad/UI/QuickSwitcherDialog.cs`、`src/MyNotepad/UI/ToolbarIconFactory.cs`：新增暫存頁簽重新命名對話框、`Ctrl+P` 快速切換面板與工具列常用檔案星形圖示。
+- `src/MyNotepad/UI/MainForm.cs`：整合上述所有選單／工具列／狀態列互動與 `Ctrl+點擊` 開啟網址。
+- `tests/MyNotepad.Tests/TextTransformServiceTests.cs`、`tests/MyNotepad.Tests/SessionServiceTests.cs`、`tests/MyNotepad.Tests/LanguageAndThemeTests.cs`：新增單元測試並通過全數 59 項測試。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.4.0`。
+
+### 問題與解法
+- `QuickSwitcherDialog` 初版引用不存在的 `ThemePalette.StatusBarBack` → 改為 `_palette.SurfaceBack`。
+- 網址擷取正則式原本未排除中文字與全形標點，導致緊鄰的中文被併入網址 → 排除 CJK 與全形標點字元區段並以單元測試驗證。
+
+### 待辦
+- 無。
+
+## 2026-12-14 - v1.3.2
+
+### 目標
+修正主選單 OEM 快捷鍵顯示文字，避免直接顯示 WinForms `Keys` 列舉名稱（如 `Ctrl+Oemcomma`）。
+
+### 變更
+- `src/MyNotepad/UI/MainForm.cs`：`CreateMenuItem` 新增選用參數 `shortcutDisplayString`，將「偏好設定」顯示為 `Ctrl+,`，並同步將「放大／縮小」顯示為 `Ctrl++`、`Ctrl+-`。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.3.2`。
+
+### 問題與解法
+- 無。
+
+### 待辦
+- 無。
+
+## 2026-12-14 - v1.3.1
+
+### 目標
+將應用程式名稱統一改為 `MyNotepad`，並重繪 AP 圖示為無底色、筆記本置中、鉛筆完全位於筆記本之內不突出。
+
+### 變更
+- `src/MyNotepad/UI/MainForm.cs`、`src/MyNotepad/UI/PreferencesDialog.cs`、`src/MyNotepad/UI/FavoriteFileLinkEditDialog.cs`、`src/MyNotepad/Services/ExplorerContextMenuService.cs`、`src/MyNotepad/MyNotepad.csproj`：將視窗標題、對話框標題、「關於」視窗、檔案總管右鍵選單文字（「以 MyNotepad 開啟」）與組件中繼資料（`Product`、`AssemblyTitle`）全面更新為 `MyNotepad`（維持 `AssemblyName` 與既有資料目錄相容）。
+- `src/MyNotepad/Assets/mynotepad.ico`：重繪 16～256px 多解析度圖示，移除藍色底色改為透明背景、將筆記本置中並略微加寬、加入由下往上的淺藍漸層底色與深藍灰外框以兼顧深淺色背景，並將鉛筆完全置於筆記本範圍內不超出邊界。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.3.1`。
+
+### 問題與解法
+- 無。
+
+### 待辦
+- 若先前已註冊檔案總管右鍵選單，於「設定」重新勾選一次即可將右鍵選單名稱更新為「以 MyNotepad 開啟」。
+
+## 2026-12-14 - v1.3.0
+
+### 目標
+支援 Windows 檔案總管滑鼠右鍵選單（「以 mynotepad 開啟」），使用者可免管理員權限一鍵註冊或移除。
+
+### 變更
+- `src/MyNotepad/Services/ExplorerContextMenuService.cs`：新增 `ExplorerContextMenuService`，透過目前使用者登錄檔（`HKCU\Software\Classes\*\shell\MyNotepad`）註冊／移除右鍵選單（含應用程式圖示與多檔選取 `MultiSelectModel=Player`），並呼叫 `SHChangeNotify` 即時通知檔案總管。
+- `src/MyNotepad/UI/MainForm.cs`：於「設定(&T)」選單新增可勾選的「加入檔案總管右鍵選單」項目，開啟選單時即時反映目前執行檔註冊狀態並支援一鍵切換。
+- `src/MyNotepad/UI/PreferencesDialog.cs`：於「一般設定」分頁新增「系統整合」區塊，可勾選啟用／停用檔案總管右鍵選單，若偵測到指向舊路徑亦會提示更新。
+- `tests/MyNotepad.Tests/ExplorerContextMenuServiceTests.cs`：新增指令與圖示格式、路徑解析與隔離登錄檔機碼註冊／移除單元測試。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.3.0`。
+
+### 問題與解法
+- Windows 11 未封裝桌面應用的經典 `HKCU\Software\Classes\*\shell` 右鍵項目會顯示在「顯示更多選項」（或 `Shift+右鍵`）→ 於設定畫面與啟用提示明確說明，避免使用者找不到位置。
+
+### 待辦
+- 無。
+
+## 2026-12-14 - v1.2.0
+
+### 目標
+於系統選單新增「設定」→「偏好設定」，並提供「常用檔案連結設定」與快速開啟入口。
+
+### 變更
+- `src/MyNotepad/Models/FavoriteFileLink.cs`、`src/MyNotepad/Models/AppSettings.cs`：新增 `FavoriteFileLink` 模型與 `AppSettings.FavoriteFileLinks` 設定欄位。
+- `src/MyNotepad/Services/SessionService.cs`：新增 `SanitizeFavoriteFileLinks`，於載入／儲存 `settings.json` 時自動正規化空白與去除重複路徑，並相容舊版設定檔。
+- `src/MyNotepad/UI/PreferencesDialog.cs`、`src/MyNotepad/UI/FavoriteFileLinkEditDialog.cs`：新增支援深淺色與 10 色主題的「偏好設定」視窗（含「常用檔案連結」與「一般設定」分頁），支援多檔瀏覽新增、手動新增、編輯名稱／路徑、上移／下移排序與移除。
+- `src/MyNotepad/UI/MainForm.cs`：主選單新增「設定(&T)」→「偏好設定(&P)...」（快捷鍵 `Ctrl+,`）；於「檔案(&F)」選單新增「常用檔案連結」子選單，支援快速開啟已設定檔案、一鍵將目前開啟檔案加入常用連結，以及直接開啟管理視窗。
+- `tests/MyNotepad.Tests/SessionServiceTests.cs`：新增常用檔案連結存取、去重正規化與舊設定檔相容性單元測試。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.2.0`。
+
+### 問題與解法
+- 無。
+
+### 待辦
+- 無。
+
 ## 2026-12-10 - v1.1.1（文件與首次發佈）
 
 ### 目標

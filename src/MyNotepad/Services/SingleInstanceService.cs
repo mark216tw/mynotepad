@@ -53,7 +53,7 @@ public sealed class SingleInstanceService : IDisposable
                         PipeDirection.In,
                         NamedPipeServerStream.MaxAllowedServerInstances,
                         PipeTransmissionMode.Byte,
-                        PipeOptions.Asynchronous);
+                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
                     await server.WaitForConnectionAsync(token).ConfigureAwait(false);
 
@@ -61,7 +61,7 @@ public sealed class SingleInstanceService : IDisposable
                     var json = await reader.ReadToEndAsync(token).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(json))
                     {
-                        var request = JsonSerializer.Deserialize<LaunchRequest>(json);
+                        var request = JsonSerializer.Deserialize(json, AppJsonContext.Default.LaunchRequest);
                         if (request is not null)
                         {
                             LaunchRequestReceived?.Invoke(request);
@@ -72,9 +72,9 @@ public sealed class SingleInstanceService : IDisposable
                 {
                     break;
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Continue listening on transient pipe errors
+                    AppLogger.Warn("Transient named pipe listener error.", ex);
                 }
             }
         }, token);
@@ -83,7 +83,7 @@ public sealed class SingleInstanceService : IDisposable
     public bool SendArgsToPrimary(string[] args, int timeoutMs = 2000)
     {
         var request = ParseArgs(args);
-        var json = JsonSerializer.Serialize(request);
+        var json = JsonSerializer.Serialize(request, AppJsonContext.Default.LaunchRequest);
 
         try
         {
@@ -154,10 +154,11 @@ public sealed class SingleInstanceService : IDisposable
         try
         {
             _cts?.Cancel();
+            _serverTask?.Wait(TimeSpan.FromMilliseconds(250));
         }
         catch
         {
-            // Ignore cancellation errors
+            // Ignore cancellation errors on shutdown
         }
 
         _cts?.Dispose();

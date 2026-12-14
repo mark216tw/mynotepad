@@ -4,7 +4,7 @@ namespace MyNotepad.Services;
 
 public sealed class FileWatcherService
 {
-    private readonly HashSet<string> _promptedTimestamps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _promptedTicksByPath = new(StringComparer.OrdinalIgnoreCase);
 
     public bool HasExternalModification(TabDocument doc)
     {
@@ -34,9 +34,10 @@ public sealed class FileWatcherService
 
         if (currentWriteUtc > doc.OriginalFileLastWriteUtc.Value.AddSeconds(1))
         {
-            var key = $"{doc.FilePath}|{currentWriteUtc.Ticks}";
-            if (_promptedTimestamps.Add(key))
+            if (!_promptedTicksByPath.TryGetValue(doc.FilePath, out var lastPromptedTicks)
+                || lastPromptedTicks != currentWriteUtc.Ticks)
             {
+                _promptedTicksByPath[doc.FilePath] = currentWriteUtc.Ticks;
                 return true;
             }
         }
@@ -50,6 +51,15 @@ public sealed class FileWatcherService
         {
             doc.OriginalFileLastWriteUtc = File.GetLastWriteTimeUtc(doc.FilePath);
             doc.IsMissingOnDisk = false;
+            _promptedTicksByPath.Remove(doc.FilePath);
+        }
+    }
+
+    public void Untrack(string? filePath)
+    {
+        if (!string.IsNullOrEmpty(filePath))
+        {
+            _promptedTicksByPath.Remove(filePath);
         }
     }
 }

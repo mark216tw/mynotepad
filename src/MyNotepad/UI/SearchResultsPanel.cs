@@ -57,11 +57,17 @@ public sealed class SearchResultsPanel : UserControl
             IntegralHeight = false
         };
         _resultsList.DoubleClick += (_, _) => ActivateSelected();
+        _resultsList.MouseUp += OnResultsListMouseUp;
         _resultsList.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
             {
                 ActivateSelected();
+                e.Handled = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.C)
+            {
+                CopySelectedResult();
                 e.Handled = true;
             }
         };
@@ -106,6 +112,69 @@ public sealed class SearchResultsPanel : UserControl
         if (idx >= 0 && idx < _matches.Count)
         {
             MatchActivated?.Invoke(_matches[idx]);
+        }
+    }
+
+    private void OnResultsListMouseUp(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Right || _resultsList.Items.Count == 0)
+        {
+            return;
+        }
+
+        var idx = _resultsList.IndexFromPoint(e.Location);
+        if (idx >= 0 && idx < _resultsList.Items.Count)
+        {
+            _resultsList.SelectedIndex = idx;
+        }
+
+        var menu = new ContextMenuStrip { Renderer = ThemeService.CreateToolStripRenderer(_palette) };
+        var copyOne = new ToolStripMenuItem("複製此筆結果 (Ctrl+C)", null, (_, _) => CopySelectedResult())
+        {
+            Enabled = _resultsList.SelectedIndex >= 0
+        };
+        var copyAll = new ToolStripMenuItem("複製全部結果", null, (_, _) => CopyAllResults());
+        menu.Items.Add(copyOne);
+        menu.Items.Add(copyAll);
+        menu.Closed += (_, _) =>
+        {
+            if (IsDisposed || !IsHandleCreated)
+            {
+                menu.Dispose();
+                return;
+            }
+
+            try
+            {
+                BeginInvoke(menu.Dispose);
+            }
+            catch
+            {
+                menu.Dispose();
+            }
+        };
+        menu.Show(_resultsList, e.Location);
+    }
+
+    private void CopySelectedResult()
+    {
+        if (_resultsList.SelectedItem is string text && !string.IsNullOrEmpty(text))
+        {
+            Clipboard.SetText(text);
+        }
+    }
+
+    private void CopyAllResults()
+    {
+        if (_resultsList.Items.Count == 0)
+        {
+            return;
+        }
+
+        var all = string.Join(Environment.NewLine, _resultsList.Items.Cast<object>().Select(o => o.ToString()));
+        if (!string.IsNullOrEmpty(all))
+        {
+            Clipboard.SetText(all);
         }
     }
 }

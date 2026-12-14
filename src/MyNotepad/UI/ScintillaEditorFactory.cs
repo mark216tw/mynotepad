@@ -11,6 +11,25 @@ public static class ScintillaEditorFactory
     public const int FoldMargin = 2;
     public const int BookmarkMarkerIndex = 1;
     public const int MarkIndicatorIndex = 8;
+    public const int SmartHighlightIndicatorIndex = 9;
+    private const int SciCountCodeUnits = 2715;
+    private const int MaxSmartHighlightMatches = 1000;
+
+    /// <summary>
+    /// Counts UTF-16 code units (matching .NET string indices/lengths) between two UTF-8 byte positions
+    /// directly inside Scintilla without allocating managed strings.
+    /// </summary>
+    public static int CountUtf16CodeUnits(Scintilla editor, int startBytePos, int endBytePos)
+    {
+        var start = Math.Clamp(startBytePos, 0, editor.TextLength);
+        var end = Math.Clamp(endBytePos, start, editor.TextLength);
+        if (end <= start)
+        {
+            return 0;
+        }
+
+        return editor.DirectMessage(SciCountCodeUnits, new IntPtr(start), new IntPtr(end)).ToInt32();
+    }
 
     public static Scintilla Create(AppSettings settings, ThemePalette palette, TabDocument doc)
     {
@@ -31,6 +50,7 @@ public static class ScintillaEditorFactory
         // Disable Scintilla's built-in Ctrl+S / Ctrl+F / Ctrl+H / Ctrl+W / Ctrl+N / Ctrl+O / Ctrl+G
         // so MainForm menu shortcuts handle them cleanly without inserting control chars.
         ClearControlCharShortcuts(editor);
+        editor.UsePopup(PopupMode.Never);
 
         ConfigureMargins(editor, settings, palette, doc.IsLargeFileMode);
         ApplySettings(editor, settings, palette, doc);
@@ -73,16 +93,37 @@ public static class ScintillaEditorFactory
 
     public static void UpdateLineNumberMarginWidth(Scintilla editor, bool showLineNumbers)
     {
+        var ignored = -1;
+        UpdateLineNumberMarginWidthIfNeeded(editor, showLineNumbers, ref ignored, force: true);
+    }
+
+    public static void UpdateLineNumberMarginWidthIfNeeded(
+        Scintilla editor,
+        bool showLineNumbers,
+        ref int lastDigits,
+        bool force = false)
+    {
         if (!showLineNumbers)
         {
-            editor.Margins[LineNumberMargin].Width = 0;
+            if (force || lastDigits != 0)
+            {
+                editor.Margins[LineNumberMargin].Width = 0;
+                lastDigits = 0;
+            }
+
             return;
         }
 
         var lineCount = Math.Max(1, editor.Lines.Count);
-        var digits = lineCount.ToString().Length;
-        var sample = new string('9', Math.Max(3, digits));
+        var digits = Math.Max(3, lineCount.ToString().Length);
+        if (!force && digits == lastDigits)
+        {
+            return;
+        }
+
+        var sample = new string('9', digits);
         editor.Margins[LineNumberMargin].Width = editor.TextWidth(Style.LineNumber, sample) + 14;
+        lastDigits = digits;
     }
 
     public static void ToggleBookmark(Scintilla editor, int lineIndex)
@@ -132,6 +173,216 @@ public static class ScintillaEditorFactory
     public static void ClearAllBookmarks(Scintilla editor)
     {
         editor.MarkerDeleteAll(BookmarkMarkerIndex);
+    }
+
+    public static void ClearSmartHighlight(Scintilla editor)
+    {
+        editor.IndicatorCurrent = SmartHighlightIndicatorIndex;
+        editor.IndicatorClearRange(0, editor.TextLength);
+    }
+
+    public static void UpdateSmartHighlight(Scintilla editor, bool isLargeFileMode)
+    {
+        ClearSmartHighlight(editor);
+
+        if (isLargeFileMode || editor.Selections.Count != 1)
+        {
+            return;
+        }
+
+        var selStart = Math.Min(editor.SelectionStart, editor.SelectionEnd);
+        var selEnd = Math.Max(editor.SelectionStart, editor.SelectionEnd);
+        var selByteLen = selEnd - selStart;
+        if (selByteLen < 2 || selByteLen > 128)
+        {
+            return;
+        }
+
+        var selected = editor.SelectedText;
+        if (string.IsNullOrWhiteSpace(selected) || selected.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            return;
+        }
+
+        var isWord = selected.All(ch => char.IsLetterOrDigit(ch) || ch == '_');
+        editor.IndicatorCurrent = SmartHighlightIndicatorIndex;
+        editor.SearchFlags = isWord
+            ? SearchFlags.MatchCase | SearchFlags.WholeWord
+            : SearchFlags.MatchCase;
+
+        var docLen = editor.TextLength;
+        var searchPos = 0;
+        var count = 0;
+
+        while (searchPos < docLen && count < MaxSmartHighlightMatches)
+        {
+            editor.TargetStart = searchPos;
+            editor.TargetEnd = docLen;
+            var found = editor.SearchInTarget(selected);
+            if (found < 0)
+            {
+                break;
+            }
+
+            var matchStart = editor.TargetStart;
+            var matchEnd = editor.TargetEnd;
+            if (matchEnd <= matchStart)
+            {
+                break;
+            }
+
+            if (matchStart != selStart || matchEnd != selEnd)
+            {
+                editor.IndicatorFillRange(matchStart, matchEnd - matchStart);
+            }
+
+            count++;
+            searchPos = matchEnd;
+        }
+    }
+
+    public static bool SelectNextOccurrence(Scintilla editor)
+    {
+        var mainSel = editor.Selections[editor.MainSelection];
+        var selStart = Math.Min(mainSel.Start, mainSel.End);
+        var selEnd = Math.Max(mainSel.Start, mainSel.End);
+
+        // If nothing is selected yet, select the word under the caret first
+        if (selStart == selEnd)
+        {
+            var wordStart = editor.WordStartPosition(selStart, onlyWordCharacters: true);
+            var wordEnd = editor.WordEndPosition(selStart, onlyWordCharacters: true);
+            if (wordEnd <= wordStart)
+            {
+                return false;
+            }
+
+            editor.SetSelection(wordEnd, wordStart);
+            return true;
+        }
+
+        var term = editor.GetTextRange(selStart, selEnd - selStart);
+        if (string.IsNullOrEmpty(term) || term.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            return false;
+        }
+
+        var existingRanges = new HashSet<(int Start, int End)>();
+        var lastEnd = selEnd;
+        foreach (var sel in editor.Selections)
+        {
+            var s = Math.Min(sel.Start, sel.End);
+            var e = Math.Max(sel.Start, sel.End);
+            existingRanges.Add((s, e));
+            if (e > lastEnd)
+            {
+                lastEnd = e;
+            }
+        }
+
+        editor.SearchFlags = SearchFlags.MatchCase;
+        var docLen = editor.TextLength;
+
+        if (TryFindNextUnselected(editor, term, lastEnd, docLen, existingRanges, out var nextStart, out var nextEnd)
+            || TryFindNextUnselected(editor, term, 0, lastEnd, existingRanges, out nextStart, out nextEnd))
+        {
+            editor.AddSelection(nextEnd, nextStart);
+            editor.ScrollCaret();
+            return true;
+        }
+
+        return false;
+    }
+
+    public static int SelectAllOccurrences(Scintilla editor)
+    {
+        var mainSel = editor.Selections[editor.MainSelection];
+        var selStart = Math.Min(mainSel.Start, mainSel.End);
+        var selEnd = Math.Max(mainSel.Start, mainSel.End);
+
+        if (selStart == selEnd)
+        {
+            selStart = editor.WordStartPosition(selStart, onlyWordCharacters: true);
+            selEnd = editor.WordEndPosition(selStart, onlyWordCharacters: true);
+            if (selEnd <= selStart)
+            {
+                return 0;
+            }
+        }
+
+        var term = editor.GetTextRange(selStart, selEnd - selStart);
+        if (string.IsNullOrEmpty(term) || term.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            return 0;
+        }
+
+        editor.SearchFlags = SearchFlags.MatchCase;
+        var docLen = editor.TextLength;
+        var searchPos = 0;
+        var ranges = new List<(int Start, int End)>();
+
+        while (searchPos < docLen && ranges.Count < MaxSmartHighlightMatches)
+        {
+            editor.TargetStart = searchPos;
+            editor.TargetEnd = docLen;
+            var found = editor.SearchInTarget(term);
+            if (found < 0 || editor.TargetEnd <= editor.TargetStart)
+            {
+                break;
+            }
+
+            ranges.Add((editor.TargetStart, editor.TargetEnd));
+            searchPos = editor.TargetEnd;
+        }
+
+        if (ranges.Count == 0)
+        {
+            return 0;
+        }
+
+        editor.SetSelection(ranges[0].End, ranges[0].Start);
+        for (var i = 1; i < ranges.Count; i++)
+        {
+            editor.AddSelection(ranges[i].End, ranges[i].Start);
+        }
+
+        return ranges.Count;
+    }
+
+    private static bool TryFindNextUnselected(
+        Scintilla editor,
+        string term,
+        int rangeStart,
+        int rangeEnd,
+        HashSet<(int Start, int End)> existingRanges,
+        out int foundStart,
+        out int foundEnd)
+    {
+        var pos = rangeStart;
+        while (pos < rangeEnd)
+        {
+            editor.TargetStart = pos;
+            editor.TargetEnd = rangeEnd;
+            var found = editor.SearchInTarget(term);
+            if (found < 0 || editor.TargetEnd <= editor.TargetStart)
+            {
+                break;
+            }
+
+            var candidate = (editor.TargetStart, editor.TargetEnd);
+            if (!existingRanges.Contains(candidate))
+            {
+                foundStart = candidate.TargetStart;
+                foundEnd = candidate.TargetEnd;
+                return true;
+            }
+
+            pos = candidate.TargetEnd;
+        }
+
+        foundStart = -1;
+        foundEnd = -1;
+        return false;
     }
 
     public static void HighlightBraceMatch(Scintilla editor)
@@ -217,12 +468,19 @@ public static class ScintillaEditorFactory
 
     private static void ConfigureIndicators(Scintilla editor, ThemePalette palette)
     {
-        var indicator = editor.Indicators[MarkIndicatorIndex];
-        indicator.Style = IndicatorStyle.StraightBox;
-        indicator.Under = true;
-        indicator.ForeColor = palette.MarkHighlightColor;
-        indicator.Alpha = 95;
-        indicator.OutlineAlpha = 180;
+        var markIndicator = editor.Indicators[MarkIndicatorIndex];
+        markIndicator.Style = IndicatorStyle.StraightBox;
+        markIndicator.Under = true;
+        markIndicator.ForeColor = palette.MarkHighlightColor;
+        markIndicator.Alpha = 95;
+        markIndicator.OutlineAlpha = 180;
+
+        var smartIndicator = editor.Indicators[SmartHighlightIndicatorIndex];
+        smartIndicator.Style = IndicatorStyle.StraightBox;
+        smartIndicator.Under = true;
+        smartIndicator.ForeColor = palette.TabAccent;
+        smartIndicator.Alpha = palette.IsDark ? 65 : 50;
+        smartIndicator.OutlineAlpha = palette.IsDark ? 140 : 120;
     }
 
     private static void ClearControlCharShortcuts(Scintilla editor)
@@ -239,7 +497,10 @@ public static class ScintillaEditorFactory
             Keys.Control | Keys.T,
             Keys.Control | Keys.Shift | Keys.T,
             Keys.Control | Keys.Shift | Keys.S,
-            Keys.Control | Keys.Shift | Keys.F
+            Keys.Control | Keys.Shift | Keys.F,
+            Keys.Control | Keys.Shift | Keys.L,
+            Keys.Control | Keys.OemQuestion,
+            Keys.Alt | Keys.J
         ];
 
         foreach (var key in keysToClear)

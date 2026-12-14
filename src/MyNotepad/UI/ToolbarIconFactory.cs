@@ -14,6 +14,7 @@ public enum ToolbarIconKind
     Find,
     Replace,
     WordWrap,
+    Favorites,
     DisplayModeDark,
     DisplayModeLight
 }
@@ -111,6 +112,19 @@ public static class ToolbarIconFactory
                 g.DrawLine(accentPen, 12.5f, 13.5f, 8f, 13.5f);
                 g.DrawLines(accentPen, [new PointF(10f, 11.5f), new PointF(7.5f, 13.5f), new PointF(10f, 15.5f)]);
                 g.DrawLine(pen, 2.5f, 13.5f, 5.5f, 13.5f);
+                break;
+
+            case ToolbarIconKind.Favorites:
+                // 5-point star for favorite file links
+                var starPts = new PointF[10];
+                for (var i = 0; i < 10; i++)
+                {
+                    var r = i % 2 == 0 ? 6.8f : 3.0f;
+                    var angle = -Math.PI / 2.0 + i * Math.PI / 5.0;
+                    starPts[i] = new PointF(9f + (float)(Math.Cos(angle) * r), 9.4f + (float)(Math.Sin(angle) * r));
+                }
+                g.FillPolygon(accentBrush, starPts);
+                g.DrawPolygon(pen, starPts);
                 break;
 
             case ToolbarIconKind.DisplayModeDark:

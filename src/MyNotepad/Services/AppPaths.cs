@@ -6,6 +6,7 @@ public sealed class AppPaths
     public string DataDirectory { get; }
     public string BackupDirectory { get; }
     public string TrashDirectory { get; }
+    public string LogsDirectory { get; }
     public string SessionFilePath { get; }
     public string SettingsFilePath { get; }
 
@@ -30,6 +31,7 @@ public sealed class AppPaths
 
         BackupDirectory = Path.Combine(DataDirectory, "backup");
         TrashDirectory = Path.Combine(DataDirectory, "trash");
+        LogsDirectory = Path.Combine(DataDirectory, "logs");
         SessionFilePath = Path.Combine(DataDirectory, "session.json");
         SettingsFilePath = Path.Combine(DataDirectory, "settings.json");
     }
@@ -39,6 +41,7 @@ public sealed class AppPaths
         Directory.CreateDirectory(DataDirectory);
         Directory.CreateDirectory(BackupDirectory);
         Directory.CreateDirectory(TrashDirectory);
+        Directory.CreateDirectory(LogsDirectory);
     }
 
     public string GetBackupFilePath(string tabId) => Path.Combine(BackupDirectory, $"{tabId}.bak");

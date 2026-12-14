@@ -72,7 +72,7 @@ public static class SearchEngine
         return sb.ToString();
     }
 
-    public static Regex BuildRegex(SearchOptions options)
+    public static Regex BuildRegex(SearchOptions options, bool rightToLeft = false)
     {
         var rawPattern = options.Mode switch
         {
@@ -91,6 +91,11 @@ public static class SearchEngine
         if (!options.MatchCase)
         {
             regexOptions |= RegexOptions.IgnoreCase;
+        }
+
+        if (rightToLeft)
+        {
+            regexOptions |= RegexOptions.RightToLeft;
         }
 
         return new Regex(rawPattern, regexOptions, TimeSpan.FromSeconds(5));
@@ -173,38 +178,66 @@ public static class SearchEngine
             return null;
         }
 
-        var regex = BuildRegex(options);
-        var matches = regex.Matches(text);
-        if (matches.Count == 0)
+        var regex = BuildRegex(options, rightToLeft: true);
+        var clampedStart = Math.Clamp(startIndex, 0, text.Length);
+
+        var match = regex.Match(text, clampedStart);
+        if (match.Success)
         {
-            return null;
+            return (match.Index, match.Length);
         }
 
-        Match? best = null;
-        foreach (Match m in matches)
+        if (options.WrapAround && clampedStart < text.Length)
         {
-            if (m.Index < startIndex)
+            match = regex.Match(text, text.Length);
+            if (match.Success)
             {
-                best = m;
+                return (match.Index, match.Length);
             }
-            else
-            {
-                break;
-            }
-        }
-
-        if (best is not null)
-        {
-            return (best.Index, best.Length);
-        }
-
-        if (options.WrapAround)
-        {
-            var last = matches[^1];
-            return (last.Index, last.Length);
         }
 
         return null;
+    }
+
+    public static List<(int ByteStart, int ByteLength)> MapMatchesToUtf8ByteRanges(
+        string text,
+        IReadOnlyList<SearchMatch> matches)
+    {
+        var result = new List<(int ByteStart, int ByteLength)>(matches.Count);
+        if (matches.Count == 0 || text.Length == 0)
+        {
+            return result;
+        }
+
+        var textSpan = text.AsSpan();
+        var currentCharPos = 0;
+        var currentBytePos = 0;
+
+        foreach (var match in matches)
+        {
+            var start = Math.Clamp(match.CharIndex, 0, text.Length);
+            var end = Math.Clamp(match.CharIndex + match.Length, start, text.Length);
+
+            if (start >= currentCharPos)
+            {
+                currentBytePos += Encoding.UTF8.GetByteCount(textSpan.Slice(currentCharPos, start - currentCharPos));
+                currentCharPos = start;
+            }
+            else
+            {
+                currentBytePos = Encoding.UTF8.GetByteCount(textSpan.Slice(0, start));
+                currentCharPos = start;
+            }
+
+            var byteStart = currentBytePos;
+            var byteLength = Encoding.UTF8.GetByteCount(textSpan.Slice(start, end - start));
+            currentBytePos += byteLength;
+            currentCharPos = end;
+
+            result.Add((byteStart, byteLength));
+        }
+
+        return result;
     }
 
     public static (string UpdatedText, int Count) ReplaceAll(string text, string replacement, SearchOptions options)

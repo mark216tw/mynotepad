@@ -8,20 +8,24 @@ using ScintillaNET;
 
 namespace MyNotepad.UI;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly AppPaths _paths;
     private readonly SessionService _sessionService;
+    private readonly BackupCoordinator _backupCoordinator;
+    private readonly DocumentWorkspace _workspace = new();
+    private readonly SearchCoordinator _searchCoordinator = new();
     private readonly FileWatcherService _fileWatcher = new();
+    private readonly ExplorerContextMenuService _explorerContextMenu = new();
     private readonly SingleInstanceService _singleInstance;
     private readonly AppSettings _settings;
-    private readonly List<TabDocument> _tabs = [];
-    private readonly List<ClosedTabRecord> _closedTabs = [];
 
     private readonly MenuStrip _menuStrip;
     private readonly ToolStrip _toolStrip;
     private readonly CustomTabStrip _tabStrip;
+    private readonly ExternalChangeBar _externalChangeBar;
     private readonly Panel _editorContainer;
+    private readonly Splitter _resultsSplitter;
     private readonly SearchResultsPanel _resultsPanel;
     private readonly StatusStrip _statusStrip;
 
@@ -35,9 +39,9 @@ public sealed class MainForm : Form
 
     private readonly System.Windows.Forms.Timer _backupTimer;
     private readonly System.Windows.Forms.Timer _zoomSaveTimer;
+    private readonly System.Windows.Forms.Timer _smartHighlightTimer;
+    private readonly System.Windows.Forms.Timer _monitorTimer;
     private DateTime _firstUnflushedEditUtc = DateTime.MaxValue;
-    private int _activeTabIndex = -1;
-    private int _nextUntitledNumber = 1;
     private bool _suppressEditorEvents;
     private bool _suppressZoomSync;
     private ThemePalette _palette;
@@ -51,11 +55,16 @@ public sealed class MainForm : Form
     private ToolStripMenuItem _systemModeItem = null!;
     private ToolStripMenuItem _lightModeItem = null!;
     private ToolStripMenuItem _darkModeItem = null!;
+    private ToolStripMenuItem _favoriteLinksMenuItem = null!;
+    private ToolStripMenuItem _recentFilesMenuItem = null!;
+    private ToolStripMenuItem _monitorFileMenuItem = null!;
+    private ToolStripMenuItem _explorerContextMenuItem = null!;
     private readonly Dictionary<string, ToolStripMenuItem> _themeColorItems = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ToolStripMenuItem> _languageMenuItems = new(StringComparer.OrdinalIgnoreCase);
 
     private ToolStripButton _tbNew = null!;
     private ToolStripButton _tbOpen = null!;
+    private ToolStripDropDownButton _tbFavorites = null!;
     private ToolStripButton _tbSave = null!;
     private ToolStripButton _tbSaveAll = null!;
     private ToolStripButton _tbUndo = null!;
@@ -73,11 +82,12 @@ public sealed class MainForm : Form
     {
         _paths = paths;
         _sessionService = sessionService;
+        _backupCoordinator = new BackupCoordinator(sessionService);
         _singleInstance = singleInstance;
         _settings = _sessionService.LoadSettings();
         _palette = ThemeService.Resolve(_settings.DisplayMode, _settings.ThemeColor);
 
-        Text = "mynotepad";
+        Text = "MyNotepad";
         MinimumSize = new Size(560, 380);
         KeyPreview = true;
         AllowDrop = true;
@@ -96,6 +106,33 @@ public sealed class MainForm : Form
         _tabStrip.NewTabRequested += () => CreateNewTab();
         _tabStrip.TabReordered += ReorderTab;
         _tabStrip.TabContextMenuRequested += ShowTabContextMenu;
+        _tabStrip.TabRenameRequested += RenameTab;
+        _tabStrip.TabListMenuRequested += ShowTabListMenu;
+
+        _externalChangeBar = new ExternalChangeBar();
+        _externalChangeBar.ReloadRequested += () =>
+        {
+            _externalChangeBar.Clear();
+            if (ActiveTab is { } activeDoc)
+            {
+                activeDoc.IsDirty = false;
+                ReloadActiveTabFromDisk();
+                PersistSessionMetadata();
+            }
+        };
+        _externalChangeBar.EnableMonitorRequested += () =>
+        {
+            _externalChangeBar.Clear();
+            SetActiveTabMonitoring(enabled: true);
+        };
+        _externalChangeBar.DismissRequested += () =>
+        {
+            _externalChangeBar.Clear();
+            if (ActiveTab is { } activeDoc && !activeDoc.IsMissingOnDisk)
+            {
+                _fileWatcher.MarkSynced(activeDoc);
+            }
+        };
 
         _editorContainer = new Panel
         {
@@ -105,20 +142,37 @@ public sealed class MainForm : Form
 
         _resultsPanel = new SearchResultsPanel();
         _resultsPanel.MatchActivated += JumpToSearchMatch;
-        _resultsPanel.CloseRequested += () => _resultsPanel.Visible = false;
+        _resultsPanel.CloseRequested += () => SetResultsPanelVisible(false);
 
-        _statusStrip = new StatusStrip { SizingGrip = true };
-        _statusPos = new ToolStripStatusLabel("Ln 1, Col 1") { AutoSize = false, Width = 160, TextAlign = ContentAlignment.MiddleLeft };
-        _statusInfo = new ToolStripStatusLabel("0 chars | 1 lines") { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
+        _resultsSplitter = new Splitter
+        {
+            Dock = DockStyle.Bottom,
+            Height = 4,
+            MinExtra = 120,
+            MinSize = 80,
+            Visible = false
+        };
+
+        _statusStrip = new StatusStrip { SizingGrip = true, ShowItemToolTips = true };
+        _statusPos = new ToolStripStatusLabel("Ln 1, Col 1")
+        {
+            AutoSize = false,
+            Width = 220,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ToolTipText = "點擊跳至行號 (Ctrl+G)"
+        };
+        _statusInfo = new ToolStripStatusLabel("0 bytes | 1 lines") { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
         _statusMode = new ToolStripStatusLabel(_paths.IsPortable ? "Portable" : string.Empty) { AutoSize = true };
-        _statusEol = new ToolStripStatusLabel("CRLF") { AutoSize = false, Width = 64, IsLink = false };
-        _statusEncoding = new ToolStripStatusLabel("UTF-8") { AutoSize = false, Width = 96 };
-        _statusLanguage = new ToolStripStatusLabel("Plain Text") { AutoSize = false, Width = 110 };
-        _statusZoom = new ToolStripStatusLabel("100%") { AutoSize = false, Width = 54 };
+        _statusEol = new ToolStripStatusLabel("CRLF") { AutoSize = false, Width = 64, IsLink = false, ToolTipText = "點擊切換換行符號" };
+        _statusEncoding = new ToolStripStatusLabel("UTF-8") { AutoSize = false, Width = 96, ToolTipText = "點擊切換檔案編碼" };
+        _statusLanguage = new ToolStripStatusLabel("Plain Text") { AutoSize = false, Width = 110, ToolTipText = "點擊切換語法高亮" };
+        _statusZoom = new ToolStripStatusLabel("100%") { AutoSize = false, Width = 54, ToolTipText = "點擊重設縮放為 100% (Ctrl+0)" };
 
+        _statusPos.Click += (_, _) => ShowGoToLineDialog();
         _statusEol.Click += (_, _) => ShowEolQuickMenu();
         _statusEncoding.Click += (_, _) => ShowEncodingQuickMenu();
         _statusLanguage.Click += (_, _) => ShowLanguageQuickMenu();
+        _statusZoom.Click += (_, _) => { if (ActiveTab?.Editor is { } ed) ed.Zoom = 0; };
 
         _statusStrip.Items.AddRange([
             _statusPos,
@@ -137,6 +191,8 @@ public sealed class MainForm : Form
 
         // Dock order matters in WinForms: Fill first, then Bottom/Top in reverse visual order
         Controls.Add(_editorContainer);
+        Controls.Add(_externalChangeBar);
+        Controls.Add(_resultsSplitter);
         Controls.Add(_resultsPanel);
         Controls.Add(_tabStrip);
         Controls.Add(_toolStrip);
@@ -151,8 +207,21 @@ public sealed class MainForm : Form
         _zoomSaveTimer.Tick += (_, _) =>
         {
             _zoomSaveTimer.Stop();
-            _sessionService.SaveSettings(_settings);
+            _backupCoordinator.EnqueueSaveSettings(_settings);
         };
+
+        _smartHighlightTimer = new System.Windows.Forms.Timer { Interval = 80 };
+        _smartHighlightTimer.Tick += (_, _) =>
+        {
+            _smartHighlightTimer.Stop();
+            if (ActiveTab is { Editor: { } activeEditor } activeDoc)
+            {
+                ScintillaEditorFactory.UpdateSmartHighlight(activeEditor, activeDoc.IsLargeFileMode);
+            }
+        };
+
+        _monitorTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        _monitorTimer.Tick += (_, _) => PollMonitoredActiveTab();
 
         DragEnter += OnFormDragEnter;
         DragDrop += OnFormDragDrop;
@@ -185,50 +254,23 @@ public sealed class MainForm : Form
             HandleExternalLaunchRequest(initialLaunch, activateWindow: false);
         }
 
-        if (_tabs.Count == 0)
+        if (_workspace.Tabs.Count == 0)
         {
             CreateNewTab();
         }
     }
 
-    private TabDocument? ActiveTab =>
-        _activeTabIndex >= 0 && _activeTabIndex < _tabs.Count ? _tabs[_activeTabIndex] : null;
+    private TabDocument? ActiveTab => _workspace.ActiveTab;
 
     #region Session & Auto-Backup Lifecycle
 
     private void RestorePreviousSession()
     {
         var session = _sessionService.LoadSession();
-        _nextUntitledNumber = Math.Max(1, session.NextUntitledNumber);
-        _closedTabs.Clear();
-        _closedTabs.AddRange(session.ClosedTabs);
-
-        foreach (var rec in session.Tabs)
+        var targetIdx = _workspace.LoadFromSession(session, _sessionService.BackupExists);
+        if (targetIdx >= 0)
         {
-            var doc = new TabDocument
-            {
-                Id = string.IsNullOrWhiteSpace(rec.Id) ? Guid.NewGuid().ToString("N") : rec.Id,
-                Title = string.IsNullOrWhiteSpace(rec.Title) ? $"new {_nextUntitledNumber++}" : rec.Title,
-                FilePath = rec.FilePath,
-                IsDirty = rec.IsDirty,
-                HasBackup = rec.HasBackup && _sessionService.BackupExists(rec.Id),
-                EncodingName = string.IsNullOrWhiteSpace(rec.EncodingName) ? "UTF-8" : rec.EncodingName,
-                EolMode = string.IsNullOrWhiteSpace(rec.EolMode) ? "CRLF" : rec.EolMode,
-                LanguageId = string.IsNullOrWhiteSpace(rec.LanguageId) || (rec.LanguageId == "text" && !string.IsNullOrEmpty(rec.FilePath))
-                    ? LanguageService.DetectFromFilePath(rec.FilePath)
-                    : rec.LanguageId,
-                CaretPosition = Math.Max(0, rec.CaretPosition),
-                FirstVisibleLine = Math.Max(0, rec.FirstVisibleLine),
-                OriginalFileLastWriteUtc = rec.OriginalFileLastWriteUtc
-            };
-
-            _tabs.Add(doc);
-        }
-
-        if (_tabs.Count > 0)
-        {
-            var targetIdx = Math.Clamp(session.ActiveTabIndex, 0, _tabs.Count - 1);
-            _tabStrip.SetTabs(_tabs, targetIdx);
+            _tabStrip.SetTabs(_workspace.Tabs, targetIdx);
             SwitchToTab(targetIdx);
         }
     }
@@ -259,7 +301,7 @@ public sealed class MainForm : Form
         _firstUnflushedEditUtc = DateTime.MaxValue;
 
         var anyFlushed = false;
-        foreach (var tab in _tabs)
+        foreach (var tab in _workspace.Tabs)
         {
             if (!tab.NeedsBackupFlush || tab.Editor is null)
             {
@@ -268,12 +310,12 @@ public sealed class MainForm : Form
 
             if (tab.IsUntitled || tab.IsDirty)
             {
-                _sessionService.SaveBackup(tab.Id, tab.Editor.Text);
+                _backupCoordinator.EnqueueSaveBackup(tab.Id, tab.Editor.Text);
                 tab.HasBackup = true;
             }
             else
             {
-                _sessionService.DeleteBackup(tab.Id);
+                _backupCoordinator.EnqueueDeleteBackup(tab.Id);
                 tab.HasBackup = false;
             }
 
@@ -287,34 +329,40 @@ public sealed class MainForm : Form
         }
     }
 
-    private void PersistSessionMetadata()
+    public void EmergencyFlushBackups()
     {
-        var state = new SessionState
+        try
         {
-            ActiveTabIndex = Math.Max(0, _activeTabIndex),
-            NextUntitledNumber = _nextUntitledNumber,
-            Tabs = _tabs.Select(t =>
+            foreach (var tab in _workspace.Tabs)
             {
-                SyncTabCursorState(t);
-                return new SessionTabRecord
+                if (tab.Editor is not null && (tab.IsUntitled || tab.IsDirty))
                 {
-                    Id = t.Id,
-                    Title = t.Title,
-                    FilePath = t.FilePath,
-                    IsDirty = t.IsDirty,
-                    HasBackup = t.HasBackup,
-                    EncodingName = t.EncodingName,
-                    EolMode = t.EolMode,
-                    LanguageId = t.LanguageId,
-                    CaretPosition = t.CaretPosition,
-                    FirstVisibleLine = t.FirstVisibleLine,
-                    OriginalFileLastWriteUtc = t.OriginalFileLastWriteUtc
-                };
-            }).ToList(),
-            ClosedTabs = _closedTabs.ToList()
-        };
+                    SyncTabCursorState(tab);
+                    _sessionService.SaveBackup(tab.Id, tab.Editor.Text);
+                    tab.HasBackup = true;
+                    tab.NeedsBackupFlush = false;
+                }
+            }
 
-        _sessionService.SaveSession(state);
+            _sessionService.SaveSession(_workspace.BuildSessionSnapshot(SyncTabCursorState));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Emergency backup flush failed.", ex);
+        }
+    }
+
+    private void PersistSessionMetadata(bool synchronous = false)
+    {
+        var state = _workspace.BuildSessionSnapshot(SyncTabCursorState);
+        if (synchronous)
+        {
+            _sessionService.SaveSession(state);
+        }
+        else
+        {
+            _backupCoordinator.EnqueueSaveSession(state);
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -323,13 +371,15 @@ public sealed class MainForm : Form
         // Flush all unsaved buffers to backup storage and persist session immediately.
         _backupTimer.Stop();
         _zoomSaveTimer.Stop();
+        _smartHighlightTimer.Stop();
+        _monitorTimer.Stop();
 
-        foreach (var tab in _tabs)
+        foreach (var tab in _workspace.Tabs)
         {
             SyncTabCursorState(tab);
             if (tab.Editor is not null && (tab.IsUntitled || tab.IsDirty))
             {
-                _sessionService.SaveBackup(tab.Id, tab.Editor.Text);
+                _backupCoordinator.EnqueueSaveBackup(tab.Id, tab.Editor.Text);
                 tab.HasBackup = true;
                 tab.NeedsBackupFlush = false;
             }
@@ -337,8 +387,9 @@ public sealed class MainForm : Form
 
         PersistSessionMetadata();
         SaveWindowBounds();
-        _sessionService.SaveSettings(_settings);
-        _sessionService.CleanupOrphanedFiles(_tabs.Select(t => t.Id), _closedTabs.Select(c => c.Id));
+        _backupCoordinator.EnqueueSaveSettings(_settings);
+        _backupCoordinator.FlushAndComplete();
+        _sessionService.CleanupOrphanedFiles(_workspace.Tabs.Select(t => t.Id), _workspace.ClosedTabs.Select(c => c.Id));
 
         base.OnFormClosing(e);
     }
@@ -346,6 +397,11 @@ public sealed class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+        _backupTimer.Dispose();
+        _zoomSaveTimer.Dispose();
+        _smartHighlightTimer.Dispose();
+        _monitorTimer.Dispose();
+        _backupCoordinator.Dispose();
         base.OnFormClosed(e);
     }
 
@@ -377,18 +433,9 @@ public sealed class MainForm : Form
 
     private TabDocument CreateNewTab(string? initialContent = null, string? title = null)
     {
-        var doc = new TabDocument
-        {
-            Title = title ?? $"new {_nextUntitledNumber++}",
-            IsDirty = !string.IsNullOrEmpty(initialContent),
-            EncodingName = "UTF-8",
-            EolMode = "CRLF",
-            LanguageId = "text"
-        };
-
-        _tabs.Add(doc);
-        var idx = _tabs.Count - 1;
-        _tabStrip.SetTabs(_tabs, idx);
+        var doc = _workspace.CreateUntitled(title, isDirty: !string.IsNullOrEmpty(initialContent));
+        var idx = _workspace.Tabs.Count - 1;
+        _tabStrip.SetTabs(_workspace.Tabs, idx);
         SwitchToTab(idx, initialContent ?? string.Empty);
 
         if (!string.IsNullOrEmpty(initialContent))
@@ -402,7 +449,7 @@ public sealed class MainForm : Form
 
     private void SwitchToTab(int index, string? overrideInitialContent = null)
     {
-        if (index < 0 || index >= _tabs.Count)
+        if (index < 0 || index >= _workspace.Tabs.Count)
         {
             return;
         }
@@ -416,17 +463,46 @@ public sealed class MainForm : Form
             }
         }
 
-        _activeTabIndex = index;
-        var doc = _tabs[index];
+        _workspace.ActiveTabIndex = index;
+        var doc = _workspace.Tabs[index];
         var editor = EnsureEditorMaterialized(doc, overrideInitialContent);
+        _workspace.TouchTab(doc);
 
         editor.Visible = true;
         editor.BringToFront();
         editor.Focus();
 
+        EvictExcessEditors();
+
         _tabStrip.SelectedIndex = index;
+        if (_externalChangeBar.Visible && _externalChangeBar.TargetTabId != doc.Id)
+        {
+            _externalChangeBar.Clear();
+        }
+
+        UpdateMonitorTimerState();
         UpdateWindowTitle();
         UpdateStatusBar();
+        UpdateLanguageMenuChecks();
+        CheckActiveFileExternalChanges();
+    }
+
+    private void EvictExcessEditors()
+    {
+        var evictable = _workspace.GetEvictableEditorTabs();
+        foreach (var tab in evictable)
+        {
+            if (tab.Editor is null)
+            {
+                continue;
+            }
+
+            SyncTabCursorState(tab);
+            _editorContainer.Controls.Remove(tab.Editor);
+            tab.Editor.Dispose();
+            tab.Editor = null;
+            tab.LastLineNumberDigits = 0;
+        }
     }
 
     private Scintilla EnsureEditorMaterialized(TabDocument doc, string? overrideInitialContent = null)
@@ -444,6 +520,10 @@ public sealed class MainForm : Form
         {
             editor.Text = content;
             editor.EmptyUndoBuffer();
+            if (!doc.IsDirty)
+            {
+                editor.SetSavePoint();
+            }
 
             var clampedPos = Math.Clamp(doc.CaretPosition, 0, editor.TextLength);
             editor.GotoPosition(clampedPos);
@@ -452,7 +532,9 @@ public sealed class MainForm : Form
                 editor.FirstVisibleLine = doc.FirstVisibleLine;
             }
 
-            ScintillaEditorFactory.UpdateLineNumberMarginWidth(editor, _settings.ShowLineNumbers);
+            var digits = doc.LastLineNumberDigits;
+            ScintillaEditorFactory.UpdateLineNumberMarginWidthIfNeeded(editor, _settings.ShowLineNumbers, ref digits, force: true);
+            doc.LastLineNumberDigits = digits;
         }
         finally
         {
@@ -530,17 +612,49 @@ public sealed class MainForm : Form
                 return;
             }
 
-            var wasDirty = doc.IsDirty;
-            doc.IsDirty = true;
-            if (!wasDirty)
+            if (doc.IsUntitled && !doc.IsDirty)
             {
+                doc.IsDirty = true;
                 _tabStrip.RefreshTabs();
                 UpdateWindowTitle();
             }
 
-            ScintillaEditorFactory.UpdateLineNumberMarginWidth(editor, _settings.ShowLineNumbers);
+            var digits = doc.LastLineNumberDigits;
+            ScintillaEditorFactory.UpdateLineNumberMarginWidthIfNeeded(editor, _settings.ShowLineNumbers, ref digits);
+            doc.LastLineNumberDigits = digits;
             ScheduleDebouncedBackup(doc);
             UpdateStatusBar();
+        };
+
+        editor.SavePointLeft += (_, _) =>
+        {
+            if (_suppressEditorEvents)
+            {
+                return;
+            }
+
+            if (!doc.IsDirty)
+            {
+                doc.IsDirty = true;
+                _tabStrip.RefreshTabs();
+                UpdateWindowTitle();
+            }
+        };
+
+        editor.SavePointReached += (_, _) =>
+        {
+            if (_suppressEditorEvents || doc.IsMissingOnDisk)
+            {
+                return;
+            }
+
+            if (doc.IsDirty)
+            {
+                doc.IsDirty = false;
+                ScheduleDebouncedBackup(doc);
+                _tabStrip.RefreshTabs();
+                UpdateWindowTitle();
+            }
         };
 
         editor.UpdateUI += (_, e) =>
@@ -555,6 +669,8 @@ public sealed class MainForm : Form
                 if (!doc.IsLargeFileMode)
                 {
                     ScintillaEditorFactory.HighlightBraceMatch(editor);
+                    _smartHighlightTimer.Stop();
+                    _smartHighlightTimer.Start();
                 }
 
                 UpdateStatusBar();
@@ -574,7 +690,7 @@ public sealed class MainForm : Form
             _suppressZoomSync = true;
             try
             {
-                foreach (var tab in _tabs)
+                foreach (var tab in _workspace.Tabs)
                 {
                     if (tab.Editor is null)
                     {
@@ -586,7 +702,9 @@ public sealed class MainForm : Form
                         tab.Editor.Zoom = zoom;
                     }
 
-                    ScintillaEditorFactory.UpdateLineNumberMarginWidth(tab.Editor, _settings.ShowLineNumbers);
+                    var tabDigits = tab.LastLineNumberDigits;
+                    ScintillaEditorFactory.UpdateLineNumberMarginWidthIfNeeded(tab.Editor, _settings.ShowLineNumbers, ref tabDigits, force: true);
+                    tab.LastLineNumberDigits = tabDigits;
                 }
             }
             finally
@@ -609,6 +727,43 @@ public sealed class MainForm : Form
             {
                 var line = editor.LineFromPosition(e.Position);
                 ScintillaEditorFactory.ToggleBookmark(editor, line);
+            }
+        };
+
+        editor.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                ShowEditorContextMenu(editor, doc, e.Location);
+            }
+        };
+
+        editor.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left || (ModifierKeys & Keys.Control) == 0)
+            {
+                return;
+            }
+
+            var pos = editor.CharPositionFromPointClose(e.X, e.Y);
+            if (pos < 0)
+            {
+                return;
+            }
+
+            var lineIdx = editor.LineFromPosition(pos);
+            var lineObj = editor.Lines[lineIdx];
+            var charOffset = editor.GetTextRange(lineObj.Position, Math.Max(0, pos - lineObj.Position)).Length;
+            if (TextTransformService.TryExtractUrlAtOffset(lineObj.Text, charOffset, out var url))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                catch
+                {
+                    // Ignore shell launch errors for malformed URLs
+                }
             }
         };
 
@@ -643,12 +798,17 @@ public sealed class MainForm : Form
 
     private void CloseTabWithPromptIfDirty(int index)
     {
-        if (index < 0 || index >= _tabs.Count)
+        if (index < 0 || index >= _workspace.Tabs.Count)
         {
             return;
         }
 
-        var doc = _tabs[index];
+        var doc = _workspace.Tabs[index];
+        if (doc.IsPinned)
+        {
+            return;
+        }
+
         var contentSnapshot = GetTabText(doc);
 
         // Prompt ONLY when manually closing a single dirty tab (not when exiting the app)
@@ -658,7 +818,7 @@ public sealed class MainForm : Form
             var result = MessageBox.Show(
                 this,
                 $"頁簽「{doc.Title}」尚未儲存，是否要儲存變更？",
-                "mynotepad",
+                "MyNotepad",
                 MessageBoxButtons.YesNoCancel,
                 MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button1);
@@ -678,7 +838,8 @@ public sealed class MainForm : Form
         }
 
         SyncTabCursorState(doc);
-        _sessionService.RecordClosedTab(doc, contentSnapshot, _closedTabs);
+        _fileWatcher.Untrack(doc.FilePath);
+        _sessionService.RecordClosedTab(doc, contentSnapshot, _workspace.ClosedTabs);
 
         if (doc.Editor is not null)
         {
@@ -687,18 +848,15 @@ public sealed class MainForm : Form
             doc.Editor = null;
         }
 
-        _tabs.RemoveAt(index);
+        var nextIdx = _workspace.RemoveAt(index);
 
-        if (_tabs.Count == 0)
+        if (nextIdx < 0)
         {
-            _activeTabIndex = -1;
             CreateNewTab();
         }
         else
         {
-            var nextIdx = Math.Clamp(index <= _activeTabIndex ? _activeTabIndex - 1 : _activeTabIndex, 0, _tabs.Count - 1);
-            _activeTabIndex = -1;
-            _tabStrip.SetTabs(_tabs, nextIdx);
+            _tabStrip.SetTabs(_workspace.Tabs, nextIdx);
             SwitchToTab(nextIdx);
         }
 
@@ -707,7 +865,7 @@ public sealed class MainForm : Form
 
     private void ReopenLastClosedTab()
     {
-        var (record, content) = _sessionService.PopClosedTab(_closedTabs);
+        var (record, content) = _sessionService.PopClosedTab(_workspace.ClosedTabs);
         if (record is null)
         {
             return;
@@ -736,9 +894,8 @@ public sealed class MainForm : Form
             FirstVisibleLine = record.FirstVisibleLine
         };
 
-        _tabs.Add(doc);
-        var idx = _tabs.Count - 1;
-        _tabStrip.SetTabs(_tabs, idx);
+        var idx = _workspace.AddTab(doc);
+        _tabStrip.SetTabs(_workspace.Tabs, idx);
         SwitchToTab(idx, content ?? string.Empty);
 
         if (doc.IsUntitled || doc.IsDirty)
@@ -751,32 +908,38 @@ public sealed class MainForm : Form
 
     private void ReorderTab(int fromIndex, int toIndex)
     {
-        if (fromIndex < 0 || fromIndex >= _tabs.Count || toIndex < 0 || toIndex >= _tabs.Count)
+        if (!_workspace.Reorder(fromIndex, toIndex))
         {
             return;
         }
 
-        var active = ActiveTab;
-        var item = _tabs[fromIndex];
-        _tabs.RemoveAt(fromIndex);
-        _tabs.Insert(toIndex, item);
-
-        _activeTabIndex = active is not null ? _tabs.IndexOf(active) : toIndex;
-        _tabStrip.SetTabs(_tabs, _activeTabIndex);
+        _tabStrip.SetTabs(_workspace.Tabs, _workspace.ActiveTabIndex);
         PersistSessionMetadata();
     }
 
     private void ShowTabContextMenu(int index, Point location)
     {
-        if (index < 0 || index >= _tabs.Count)
+        if (index < 0 || index >= _workspace.Tabs.Count)
         {
             return;
         }
 
-        var doc = _tabs[index];
+        var doc = _workspace.Tabs[index];
         var menu = new ContextMenuStrip { Renderer = ThemeService.CreateToolStripRenderer(_palette) };
 
-        menu.Items.Add("關閉頁簽 (Ctrl+W)", null, (_, _) => CloseTabWithPromptIfDirty(index));
+        menu.Items.Add(doc.IsPinned ? "解除釘選頁簽" : "釘選頁簽", null, (_, _) => TogglePinTab(index));
+        if (doc.IsUntitled)
+        {
+            menu.Items.Add("重新命名暫存頁簽...", null, (_, _) => RenameTab(index));
+        }
+
+        menu.Items.Add(new ToolStripSeparator());
+
+        var closeItem = new ToolStripMenuItem("關閉頁簽 (Ctrl+W)", null, (_, _) => CloseTabWithPromptIfDirty(index))
+        {
+            Enabled = !doc.IsPinned
+        };
+        menu.Items.Add(closeItem);
         menu.Items.Add("關閉其他頁簽", null, (_, _) => CloseOtherTabs(index));
         menu.Items.Add("關閉右側全部頁簽", null, (_, _) => CloseTabsToRight(index));
         menu.Items.Add(new ToolStripSeparator());
@@ -805,20 +968,80 @@ public sealed class MainForm : Form
 
         menu.Items.Add(copyPathItem);
         menu.Items.Add(openFolderItem);
-        menu.Show(_tabStrip, location);
+        ShowTransientContextMenu(menu, _tabStrip, location);
     }
 
-    private void CloseOtherTabs(int keepIndex)
+    private void TogglePinTab(int index)
     {
-        if (keepIndex < 0 || keepIndex >= _tabs.Count)
+        if (!_workspace.TogglePin(index))
         {
             return;
         }
 
-        var keepDoc = _tabs[keepIndex];
-        for (var i = _tabs.Count - 1; i >= 0; i--)
+        _tabStrip.SetTabs(_workspace.Tabs, _workspace.ActiveTabIndex);
+        PersistSessionMetadata();
+    }
+
+    private void RenameTab(int index)
+    {
+        if (index < 0 || index >= _workspace.Tabs.Count)
         {
-            if (_tabs[i] != keepDoc)
+            return;
+        }
+
+        var doc = _workspace.Tabs[index];
+        if (!doc.IsUntitled)
+        {
+            return;
+        }
+
+        using var dlg = new RenameTabDialog(doc.Title, _palette);
+        if (dlg.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.TabTitle))
+        {
+            return;
+        }
+
+        doc.Title = dlg.TabTitle;
+        _tabStrip.RefreshTabs();
+        UpdateWindowTitle();
+        PersistSessionMetadata();
+    }
+
+    private void ShowTabListMenu(Point location)
+    {
+        var menu = new ContextMenuStrip { Renderer = ThemeService.CreateToolStripRenderer(_palette) };
+        menu.Items.Add(CreateMenuItem("快速切換...", Keys.Control | Keys.P, ShowQuickSwitcherDialog));
+        menu.Items.Add(new ToolStripSeparator());
+
+        for (var i = 0; i < _workspace.Tabs.Count; i++)
+        {
+            var tabIdx = i;
+            var tab = _workspace.Tabs[i];
+            var prefix = tab.IsPinned ? "[釘選] " : string.Empty;
+            var dirtyMark = tab.IsDirty ? "● " : string.Empty;
+            var label = $"{prefix}{dirtyMark}{tab.Title}".Replace("&", "&&");
+            var item = new ToolStripMenuItem(label, null, (_, _) => SwitchToTab(tabIdx))
+            {
+                Checked = tabIdx == _workspace.ActiveTabIndex,
+                ToolTipText = string.IsNullOrEmpty(tab.FilePath) ? tab.Title : tab.FilePath
+            };
+            menu.Items.Add(item);
+        }
+
+        ShowTransientContextMenu(menu, _tabStrip, location);
+    }
+
+    private void CloseOtherTabs(int keepIndex)
+    {
+        if (keepIndex < 0 || keepIndex >= _workspace.Tabs.Count)
+        {
+            return;
+        }
+
+        var keepDoc = _workspace.Tabs[keepIndex];
+        for (var i = _workspace.Tabs.Count - 1; i >= 0; i--)
+        {
+            if (_workspace.Tabs[i] != keepDoc && !_workspace.Tabs[i].IsPinned)
             {
                 CloseTabWithPromptIfDirty(i);
             }
@@ -827,9 +1050,12 @@ public sealed class MainForm : Form
 
     private void CloseTabsToRight(int pivotIndex)
     {
-        for (var i = _tabs.Count - 1; i > pivotIndex; i--)
+        for (var i = _workspace.Tabs.Count - 1; i > pivotIndex; i--)
         {
-            CloseTabWithPromptIfDirty(i);
+            if (!_workspace.Tabs[i].IsPinned)
+            {
+                CloseTabWithPromptIfDirty(i);
+            }
         }
     }
 
@@ -865,9 +1091,7 @@ public sealed class MainForm : Form
         var fullPath = Path.GetFullPath(filePath);
 
         // Focus existing tab if already open
-        var existingIdx = _tabs.FindIndex(t =>
-            !string.IsNullOrEmpty(t.FilePath)
-            && t.FilePath.Equals(fullPath, StringComparison.OrdinalIgnoreCase));
+        var existingIdx = _workspace.FindByFilePath(fullPath);
 
         if (existingIdx >= 0)
         {
@@ -880,7 +1104,7 @@ public sealed class MainForm : Form
             var createResult = MessageBox.Show(
                 this,
                 $"檔案不存在：\n{fullPath}\n\n要建立新檔案嗎？",
-                "mynotepad",
+                "MyNotepad",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
 
@@ -912,32 +1136,29 @@ public sealed class MainForm : Form
         };
 
         AddOrReuseInitialEmptyTab(doc, overrideContent: null);
+        RecordRecentFile(fullPath);
         PersistSessionMetadata();
     }
 
     private void AddOrReuseInitialEmptyTab(TabDocument newDoc, string? overrideContent)
     {
         // If there is only 1 pristine empty untitled tab, replace it cleanly
-        if (_tabs.Count == 1 && _tabs[0].IsUntitled && !_tabs[0].IsDirty && string.IsNullOrEmpty(GetTabText(_tabs[0])))
+        if (_workspace.TryReplaceSingleEmptyTab(newDoc, t => string.IsNullOrEmpty(GetTabText(t)), out var old) && old is not null)
         {
-            var old = _tabs[0];
-            _sessionService.DeleteBackup(old.Id);
+            _backupCoordinator.EnqueueDeleteBackup(old.Id);
             if (old.Editor is not null)
             {
                 _editorContainer.Controls.Remove(old.Editor);
                 old.Editor.Dispose();
             }
 
-            _tabs[0] = newDoc;
-            _activeTabIndex = -1;
-            _tabStrip.SetTabs(_tabs, 0);
+            _tabStrip.SetTabs(_workspace.Tabs, 0);
             SwitchToTab(0, overrideContent);
             return;
         }
 
-        _tabs.Add(newDoc);
-        var idx = _tabs.Count - 1;
-        _tabStrip.SetTabs(_tabs, idx);
+        var idx = _workspace.AddTab(newDoc);
+        _tabStrip.SetTabs(_workspace.Tabs, idx);
         SwitchToTab(idx, overrideContent);
     }
 
@@ -978,8 +1199,13 @@ public sealed class MainForm : Form
             doc.IsMissingOnDisk = false;
             doc.HasBackup = false;
             doc.NeedsBackupFlush = false;
+            doc.Editor?.SetSavePoint();
             _fileWatcher.MarkSynced(doc);
-            _sessionService.DeleteBackup(doc.Id);
+            _backupCoordinator.EnqueueDeleteBackup(doc.Id);
+            if (_externalChangeBar.TargetTabId == doc.Id)
+            {
+                _externalChangeBar.Clear();
+            }
 
             // Auto-detect syntax from extension when path/extension changes or was Plain Text
             var pathChanged = !string.Equals(previousPath, targetPath, StringComparison.OrdinalIgnoreCase);
@@ -999,6 +1225,7 @@ public sealed class MainForm : Form
             _tabStrip.RefreshTabs();
             UpdateWindowTitle();
             UpdateStatusBar();
+            RecordRecentFile(targetPath);
             PersistSessionMetadata();
             return true;
         }
@@ -1011,7 +1238,7 @@ public sealed class MainForm : Form
 
     private void SaveAllTabs()
     {
-        foreach (var tab in _tabs.ToList())
+        foreach (var tab in _workspace.Tabs.ToList())
         {
             if (tab.IsDirty)
             {
@@ -1060,6 +1287,7 @@ public sealed class MainForm : Form
                 var pos = doc.Editor.CurrentPosition;
                 doc.Editor.Text = decoded.Content;
                 doc.Editor.EmptyUndoBuffer();
+                doc.Editor.SetSavePoint();
                 doc.Editor.GotoPosition(Math.Clamp(pos, 0, doc.Editor.TextLength));
             }
             finally
@@ -1084,37 +1312,112 @@ public sealed class MainForm : Form
         if (doc.IsMissingOnDisk)
         {
             doc.IsDirty = true;
+            doc.IsMonitoring = false;
+            UpdateMonitorTimerState();
             _tabStrip.RefreshTabs();
-            MessageBox.Show(
-                this,
-                $"檔案已被外部刪除或移動：\n{doc.FilePath}\n\n內容已保留在編輯器中。",
-                "檔案狀態通知",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            _externalChangeBar.ShowMissingOnDisk(doc.Id, doc.Title);
             return;
         }
 
-        var res = MessageBox.Show(
-            this,
-            $"檔案已在外部被修改：\n{doc.FilePath}\n\n要重新載入最新內容嗎？",
-            "外部變更偵測",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Question);
-
-        if (res == DialogResult.Yes)
+        if (doc.IsMonitoring && !doc.IsDirty)
         {
-            var wasDirty = doc.IsDirty;
-            doc.IsDirty = false;
-            ReloadActiveTabFromDisk();
-            if (wasDirty)
+            ReloadActiveTabFromDisk(scrollToEnd: true);
+            return;
+        }
+
+        _externalChangeBar.ShowExternalModification(doc.Id, doc.Title, doc.IsMonitoring);
+    }
+
+    private void ReloadActiveTabFromDisk(bool scrollToEnd)
+    {
+        ReloadActiveTabFromDisk();
+        if (scrollToEnd && ActiveTab?.Editor is { } editor && editor.Lines.Count > 0)
+        {
+            editor.Lines[editor.Lines.Count - 1].Goto();
+            editor.ScrollCaret();
+        }
+    }
+
+    private void SetActiveTabMonitoring(bool enabled)
+    {
+        var doc = ActiveTab;
+        if (doc is null || string.IsNullOrEmpty(doc.FilePath))
+        {
+            return;
+        }
+
+        doc.IsMonitoring = enabled;
+        UpdateMonitorTimerState();
+        if (enabled)
+        {
+            if (!doc.IsDirty && File.Exists(doc.FilePath))
             {
-                PersistSessionMetadata();
+                ReloadActiveTabFromDisk(scrollToEnd: true);
+            }
+            else if (doc.Editor is { } ed && ed.Lines.Count > 0)
+            {
+                ed.Lines[ed.Lines.Count - 1].Goto();
+                ed.ScrollCaret();
             }
         }
-        else
+
+        UpdateStatusBar();
+    }
+
+    private void UpdateMonitorTimerState()
+    {
+        var active = ActiveTab;
+        var shouldRun = active is not null && active.IsMonitoring && !string.IsNullOrEmpty(active.FilePath);
+        _monitorFileMenuItem.Checked = shouldRun;
+        _monitorFileMenuItem.Enabled = active is not null && !string.IsNullOrEmpty(active.FilePath);
+
+        if (shouldRun)
         {
-            _fileWatcher.MarkSynced(doc);
+            if (!_monitorTimer.Enabled)
+            {
+                _monitorTimer.Start();
+            }
         }
+        else if (_monitorTimer.Enabled)
+        {
+            _monitorTimer.Stop();
+        }
+    }
+
+    private void PollMonitoredActiveTab()
+    {
+        var doc = ActiveTab;
+        if (doc is null || !doc.IsMonitoring || string.IsNullOrEmpty(doc.FilePath))
+        {
+            UpdateMonitorTimerState();
+            return;
+        }
+
+        if (doc.IsDirty)
+        {
+            return;
+        }
+
+        if (_fileWatcher.HasExternalModification(doc))
+        {
+            if (doc.IsMissingOnDisk)
+            {
+                doc.IsDirty = true;
+                doc.IsMonitoring = false;
+                UpdateMonitorTimerState();
+                _tabStrip.RefreshTabs();
+                _externalChangeBar.ShowMissingOnDisk(doc.Id, doc.Title);
+                return;
+            }
+
+            ReloadActiveTabFromDisk(scrollToEnd: true);
+        }
+    }
+
+    private void SetResultsPanelVisible(bool visible)
+    {
+        _resultsPanel.Visible = visible;
+        _resultsSplitter.Visible = visible;
     }
 
     private void HandleExternalLaunchRequest(LaunchRequest req, bool activateWindow = true)
@@ -1173,7 +1476,7 @@ public sealed class MainForm : Form
     {
         if (_findDialog is null || _findDialog.IsDisposed)
         {
-            _findDialog = new FindReplaceDialog(_palette);
+            _findDialog = new FindReplaceDialog(_palette, _settings.FindHistory, _settings.ReplaceHistory);
             _findDialog.FindNextRequested += FindNext;
             _findDialog.FindPreviousRequested += FindPrevious;
             _findDialog.ReplaceRequested += ReplaceCurrent;
@@ -1185,6 +1488,7 @@ public sealed class MainForm : Form
         }
 
         var selected = ActiveTab?.Editor?.SelectedText;
+        var hasMultiLineSel = !string.IsNullOrEmpty(selected) && (selected.Contains('\n') || selected.Contains('\r'));
         if (!_findDialog.Visible)
         {
             _findDialog.Show(this);
@@ -1194,7 +1498,45 @@ public sealed class MainForm : Form
             _findDialog.BringToFront();
         }
 
-        _findDialog.FocusFind(selected, focusReplace);
+        _findDialog.FocusFind(selected, focusReplace, hasMultiLineSel);
+    }
+
+    private void RecordSearchInputs(string? findPattern, string? replaceText = null)
+    {
+        var changed = false;
+        if (!string.IsNullOrEmpty(findPattern))
+        {
+            SessionService.RecordSearchHistory(_settings.FindHistory, findPattern);
+            _findDialog?.RecordFindHistory(findPattern);
+            changed = true;
+        }
+
+        if (!string.IsNullOrEmpty(replaceText))
+        {
+            SessionService.RecordSearchHistory(_settings.ReplaceHistory, replaceText);
+            _findDialog?.RecordReplaceHistory(replaceText);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            _backupCoordinator.EnqueueSaveSettings(_settings);
+        }
+    }
+
+    private static string FormatNavigationStatus(FindNavigationResult result, string fallbackFoundMessage)
+    {
+        if (!result.Found)
+        {
+            return "找不到符合項目。";
+        }
+
+        if (result.TotalCount > 0 && result.CurrentIndex > 0)
+        {
+            return $"第 {result.CurrentIndex:N0} / {result.TotalCount:N0} 筆符合項目。";
+        }
+
+        return fallbackFoundMessage;
     }
 
     private void FindNext(SearchOptions options)
@@ -1205,20 +1547,12 @@ public sealed class MainForm : Form
             return;
         }
 
+        RecordSearchInputs(options.Pattern);
+
         try
         {
-            var text = editor.Text;
-            var charStart = BytePosToCharIndex(text, Math.Max(editor.SelectionStart, editor.SelectionEnd));
-            var found = SearchEngine.FindNext(text, charStart, options);
-
-            if (found is null)
-            {
-                _findDialog?.SetStatus("找不到符合項目。");
-                return;
-            }
-
-            SelectCharRange(editor, text, found.Value.Index, found.Value.Length);
-            _findDialog?.SetStatus("已找到符合項目。");
+            var result = _searchCoordinator.FindNext(editor, options);
+            _findDialog?.SetStatus(FormatNavigationStatus(result, "已找到符合項目。"));
         }
         catch (RegexParseException ex)
         {
@@ -1234,20 +1568,12 @@ public sealed class MainForm : Form
             return;
         }
 
+        RecordSearchInputs(options.Pattern);
+
         try
         {
-            var text = editor.Text;
-            var charStart = BytePosToCharIndex(text, Math.Min(editor.SelectionStart, editor.SelectionEnd));
-            var found = SearchEngine.FindPrevious(text, charStart, options);
-
-            if (found is null)
-            {
-                _findDialog?.SetStatus("找不到符合項目。");
-                return;
-            }
-
-            SelectCharRange(editor, text, found.Value.Index, found.Value.Length);
-            _findDialog?.SetStatus("已找到上一個符合項目。");
+            var result = _searchCoordinator.FindPrevious(editor, options);
+            _findDialog?.SetStatus(FormatNavigationStatus(result, "已找到上一個符合項目。"));
         }
         catch (RegexParseException ex)
         {
@@ -1263,21 +1589,12 @@ public sealed class MainForm : Form
             return;
         }
 
+        RecordSearchInputs(options.Pattern, replacement);
+
         try
         {
-            var selected = editor.SelectedText;
-            if (!string.IsNullOrEmpty(selected))
-            {
-                var (replaced, count) = SearchEngine.ReplaceAll(selected, replacement, options);
-                if (count == 1 && replaced != selected)
-                {
-                    editor.ReplaceSelection(replaced);
-                    FindNext(options);
-                    return;
-                }
-            }
-
-            FindNext(options);
+            var result = _searchCoordinator.ReplaceCurrentAndFindNext(editor, options, replacement);
+            _findDialog?.SetStatus(FormatNavigationStatus(result, "已取代並跳至下一筆符合項目。"));
         }
         catch (RegexParseException ex)
         {
@@ -1285,35 +1602,43 @@ public sealed class MainForm : Form
         }
     }
 
-    private void ReplaceAll(SearchOptions options, string replacement, bool allOpenTabs)
+    private void ReplaceAll(SearchOptions options, string replacement, bool allOpenTabs, bool inSelection)
     {
         if (string.IsNullOrEmpty(options.Pattern))
         {
             return;
         }
 
+        RecordSearchInputs(options.Pattern, replacement);
+
         try
         {
-            var targets = allOpenTabs ? _tabs : (ActiveTab is not null ? [ActiveTab] : new List<TabDocument>());
-            var totalCount = 0;
-            var touchedTabs = 0;
-
-            foreach (var tab in targets)
+            if (inSelection && !allOpenTabs)
             {
-                var text = GetTabText(tab);
-                var (updated, count) = SearchEngine.ReplaceAll(text, replacement, options);
-                if (count > 0)
+                var editor = ActiveTab?.Editor;
+                if (editor is null || editor.SelectionStart == editor.SelectionEnd)
                 {
-                    totalCount += count;
-                    touchedTabs++;
-                    var editor = EnsureEditorMaterialized(tab, text);
-                    editor.BeginUndoAction();
-                    editor.Text = updated;
-                    editor.EndUndoAction();
+                    _findDialog?.SetStatus("請先在編輯器中選取要取代的範圍。");
+                    return;
                 }
+
+                var count = _searchCoordinator.ReplaceInSelection(editor, options, replacement);
+                _findDialog?.SetStatus($"已在選取範圍內取代 {count:N0} 筆。");
+                return;
             }
 
-            _findDialog?.SetStatus($"已取代 {totalCount} 筆（涵蓋 {touchedTabs} 個頁簽）。");
+            IReadOnlyList<TabDocument> targets = allOpenTabs
+                ? _workspace.Tabs
+                : (ActiveTab is not null ? [ActiveTab] : []);
+
+            var (totalCount, touchedTabs) = _searchCoordinator.ReplaceAll(
+                targets,
+                options,
+                replacement,
+                GetTabText,
+                EnsureEditorMaterialized);
+
+            _findDialog?.SetStatus($"已取代 {totalCount:N0} 筆（涵蓋 {touchedTabs} 個頁簽）。");
         }
         catch (RegexParseException ex)
         {
@@ -1328,20 +1653,18 @@ public sealed class MainForm : Form
             return;
         }
 
+        RecordSearchInputs(options.Pattern);
+
         try
         {
-            var targets = allOpenTabs ? _tabs : (ActiveTab is not null ? [ActiveTab] : new List<TabDocument>());
-            var allMatches = new List<SearchMatch>();
+            IReadOnlyList<TabDocument> targets = allOpenTabs
+                ? _workspace.Tabs
+                : (ActiveTab is not null ? [ActiveTab] : []);
 
-            foreach (var tab in targets)
-            {
-                var text = GetTabText(tab);
-                var matches = SearchEngine.FindAll(tab.Id, tab.Title, text, options);
-                allMatches.AddRange(matches);
-            }
-
+            var allMatches = _searchCoordinator.FindAll(targets, options, GetTabText);
             _resultsPanel.ShowResults(options.Pattern, allMatches);
-            _findDialog?.SetStatus($"共找到 {allMatches.Count} 筆結果。");
+            SetResultsPanelVisible(true);
+            _findDialog?.SetStatus($"共找到 {allMatches.Count:N0} 筆結果。");
         }
         catch (RegexParseException ex)
         {
@@ -1358,21 +1681,12 @@ public sealed class MainForm : Form
             return;
         }
 
+        RecordSearchInputs(options.Pattern);
+
         try
         {
-            ClearMarks();
-            var text = editor.Text;
-            var matches = SearchEngine.FindAll(doc.Id, doc.Title, text, options);
-
-            editor.IndicatorCurrent = ScintillaEditorFactory.MarkIndicatorIndex;
-            foreach (var m in matches)
-            {
-                var byteStart = CharIndexToBytePos(text, m.CharIndex);
-                var byteEnd = CharIndexToBytePos(text, m.CharIndex + m.Length);
-                editor.IndicatorFillRange(byteStart, byteEnd - byteStart);
-            }
-
-            _findDialog?.SetStatus($"已標記 {matches.Count} 筆符合項目。");
+            var count = _searchCoordinator.MarkAll(doc, editor, options);
+            _findDialog?.SetStatus($"已標記 {count:N0} 筆符合項目。");
         }
         catch (RegexParseException ex)
         {
@@ -1388,27 +1702,26 @@ public sealed class MainForm : Form
             return;
         }
 
-        editor.IndicatorCurrent = ScintillaEditorFactory.MarkIndicatorIndex;
-        editor.IndicatorClearRange(0, editor.TextLength);
+        _searchCoordinator.ClearMarks(editor);
         _findDialog?.SetStatus("已清除標記。");
     }
 
     private void JumpToSearchMatch(SearchMatch match)
     {
-        var idx = _tabs.FindIndex(t => t.Id == match.TabId);
+        var idx = _workspace.FindById(match.TabId);
         if (idx < 0)
         {
             return;
         }
 
         SwitchToTab(idx);
-        var editor = _tabs[idx].Editor;
+        var editor = _workspace.Tabs[idx].Editor;
         if (editor is null)
         {
             return;
         }
 
-        SelectCharRange(editor, editor.Text, match.CharIndex, match.Length);
+        _searchCoordinator.SelectCharRange(editor, editor.Text, match.CharIndex, match.Length);
         editor.Focus();
     }
 
@@ -1450,6 +1763,68 @@ public sealed class MainForm : Form
         }
 
         editor.ExecuteCmd(Command.LineDelete);
+    }
+
+    private void ToggleLineComment()
+    {
+        var doc = ActiveTab;
+        var editor = doc?.Editor;
+        if (doc is null || editor is null)
+        {
+            return;
+        }
+
+        var selStart = Math.Min(editor.SelectionStart, editor.SelectionEnd);
+        var selEnd = Math.Max(editor.SelectionStart, editor.SelectionEnd);
+        var startLine = editor.LineFromPosition(selStart);
+        var endLine = editor.LineFromPosition(selEnd);
+        if (selEnd > selStart && endLine > startLine && selEnd == editor.Lines[endLine].Position)
+        {
+            endLine--;
+        }
+
+        var rangeStart = editor.Lines[startLine].Position;
+        var rangeEnd = editor.Lines[endLine].EndPosition;
+        var original = editor.GetTextRange(rangeStart, rangeEnd - rangeStart);
+        var prefix = LanguageService.GetLineCommentPrefix(doc.LanguageId);
+        var toggled = TextTransformService.ToggleLineComments(original, prefix);
+        if (string.Equals(original, toggled, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        editor.BeginUndoAction();
+        try
+        {
+            editor.TargetStart = rangeStart;
+            editor.TargetEnd = rangeEnd;
+            editor.ReplaceTarget(toggled);
+            if (selEnd > selStart)
+            {
+                var newEnd = rangeStart + System.Text.Encoding.UTF8.GetByteCount(toggled);
+                editor.SetSelection(newEnd, rangeStart);
+            }
+        }
+        finally
+        {
+            editor.EndUndoAction();
+        }
+    }
+
+    private void SelectNextOccurrence()
+    {
+        if (ActiveTab?.Editor is { } editor)
+        {
+            ScintillaEditorFactory.SelectNextOccurrence(editor);
+        }
+    }
+
+    private void SelectAllOccurrences()
+    {
+        if (ActiveTab?.Editor is { } editor)
+        {
+            ScintillaEditorFactory.SelectAllOccurrences(editor);
+        }
     }
 
     private void MoveCurrentLine(bool up)
@@ -1506,6 +1881,151 @@ public sealed class MainForm : Form
         editor.ReplaceSelection(upper ? sel.ToUpperInvariant() : sel.ToLowerInvariant());
     }
 
+    private delegate bool TryTextTransform(string input, out string output, out string? error);
+
+    private void ApplyTextTransform(Func<string, string> transform)
+    {
+        var editor = ActiveTab?.Editor;
+        if (editor is null)
+        {
+            return;
+        }
+
+        var hasSelection = editor.SelectionStart != editor.SelectionEnd;
+        var source = hasSelection ? editor.SelectedText : editor.Text;
+        var transformed = transform(source);
+        if (string.Equals(source, transformed, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        editor.BeginUndoAction();
+        try
+        {
+            if (hasSelection)
+            {
+                editor.ReplaceSelection(transformed);
+            }
+            else
+            {
+                editor.TargetStart = 0;
+                editor.TargetEnd = editor.TextLength;
+                editor.ReplaceTarget(transformed);
+            }
+        }
+        finally
+        {
+            editor.EndUndoAction();
+        }
+    }
+
+    private void ApplyFallibleTextTransform(TryTextTransform transform, string formatName)
+    {
+        var editor = ActiveTab?.Editor;
+        if (editor is null)
+        {
+            return;
+        }
+
+        var hasSelection = editor.SelectionStart != editor.SelectionEnd;
+        var source = hasSelection ? editor.SelectedText : editor.Text;
+        if (!transform(source, out var transformed, out var error))
+        {
+            MessageBox.Show(
+                this,
+                $"{formatName} 格式有誤，無法處理：\n{error}",
+                "MyNotepad",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (string.Equals(source, transformed, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        editor.BeginUndoAction();
+        try
+        {
+            if (hasSelection)
+            {
+                editor.ReplaceSelection(transformed);
+            }
+            else
+            {
+                editor.TargetStart = 0;
+                editor.TargetEnd = editor.TextLength;
+                editor.ReplaceTarget(transformed);
+            }
+        }
+        finally
+        {
+            editor.EndUndoAction();
+        }
+    }
+
+    private void ShowQuickSwitcherDialog()
+    {
+        var items = new List<QuickSwitcherItem>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < _workspace.Tabs.Count; i++)
+        {
+            var tab = _workspace.Tabs[i];
+            if (!string.IsNullOrEmpty(tab.FilePath))
+            {
+                seenPaths.Add(tab.FilePath);
+            }
+
+            var badge = tab.IsPinned ? "已釘選" : (i == _workspace.ActiveTabIndex ? "目前頁簽" : "頁簽");
+            var title = tab.IsDirty ? $"● {tab.Title}" : tab.Title;
+            var subtitle = string.IsNullOrEmpty(tab.FilePath) ? "暫存頁簽" : tab.FilePath;
+            items.Add(new QuickSwitcherItem(QuickSwitcherItemKind.OpenTab, title, subtitle, badge, OpenTabIndex: i, FilePath: tab.FilePath));
+        }
+
+        foreach (var link in _settings.FavoriteFileLinks)
+        {
+            if (seenPaths.Add(link.FilePath))
+            {
+                items.Add(new QuickSwitcherItem(
+                    QuickSwitcherItemKind.FavoriteLink,
+                    link.GetDisplayName(),
+                    link.FilePath,
+                    "常用",
+                    FilePath: link.FilePath));
+            }
+        }
+
+        foreach (var recent in _settings.RecentFiles)
+        {
+            if (seenPaths.Add(recent))
+            {
+                items.Add(new QuickSwitcherItem(
+                    QuickSwitcherItemKind.RecentFile,
+                    Path.GetFileName(recent),
+                    recent,
+                    "最近",
+                    FilePath: recent));
+            }
+        }
+
+        using var dlg = new QuickSwitcherDialog(items, _palette);
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SelectedItem is null)
+        {
+            return;
+        }
+
+        if (dlg.SelectedItem.OpenTabIndex.HasValue)
+        {
+            SwitchToTab(dlg.SelectedItem.OpenTabIndex.Value);
+        }
+        else if (!string.IsNullOrEmpty(dlg.SelectedItem.FilePath))
+        {
+            OpenFileInTab(dlg.SelectedItem.FilePath);
+        }
+    }
+
     #endregion
 
     #region Theme, Settings, Encoding, EOL & Language
@@ -1530,11 +2050,13 @@ public sealed class MainForm : Form
         _statusStrip.ForeColor = palette.TextPrimary;
 
         _tabStrip.ApplyTheme(palette);
+        _externalChangeBar.ApplyTheme(palette);
+        _resultsSplitter.BackColor = palette.BorderColor;
         _resultsPanel.ApplyTheme(palette);
         _editorContainer.BackColor = palette.EditorBack;
         _findDialog?.ApplyTheme(palette);
 
-        foreach (var tab in _tabs)
+        foreach (var tab in _workspace.Tabs)
         {
             if (tab.Editor is not null)
             {
@@ -1555,27 +2077,28 @@ public sealed class MainForm : Form
     {
         _settings.DisplayMode = displayMode;
         ApplyTheme(ThemeService.Resolve(_settings.DisplayMode, _settings.ThemeColor));
-        _sessionService.SaveSettings(_settings);
+        _backupCoordinator.EnqueueSaveSettings(_settings);
     }
 
     private void SetThemeColor(string themeColorId)
     {
         _settings.ThemeColor = themeColorId;
         ApplyTheme(ThemeService.Resolve(_settings.DisplayMode, _settings.ThemeColor));
-        _sessionService.SaveSettings(_settings);
+        _backupCoordinator.EnqueueSaveSettings(_settings);
     }
 
     private void ApplySettingsToAllEditors()
     {
-        foreach (var tab in _tabs)
+        foreach (var tab in _workspace.Tabs)
         {
             if (tab.Editor is not null)
             {
+                tab.LastLineNumberDigits = 0;
                 ScintillaEditorFactory.ApplySettings(tab.Editor, _settings, _palette, tab);
             }
         }
 
-        _sessionService.SaveSettings(_settings);
+        _backupCoordinator.EnqueueSaveSettings(_settings);
         UpdateStatusBar();
     }
 
@@ -1606,6 +2129,7 @@ public sealed class MainForm : Form
                 {
                     doc.Editor.Text = content;
                     doc.Editor.EmptyUndoBuffer();
+                    doc.Editor.SetSavePoint();
                 }
                 finally
                 {
@@ -1657,14 +2181,16 @@ public sealed class MainForm : Form
         }
 
         UpdateStatusBar();
+        UpdateLanguageMenuChecks();
         PersistSessionMetadata();
     }
 
     private void ChooseFontDialog()
     {
+        using var initialFont = new Font(_settings.FontFamily, _settings.FontSize);
         using var fd = new FontDialog
         {
-            Font = new Font(_settings.FontFamily, _settings.FontSize),
+            Font = initialFont,
             FixedPitchOnly = false,
             ShowEffects = false
         };
@@ -1678,318 +2204,142 @@ public sealed class MainForm : Form
         }
     }
 
+    private void ShowPreferencesDialog(int initialCategoryIndex = 0)
+    {
+        var isRegistered = _explorerContextMenu.IsRegistered();
+        var isPathMismatch = isRegistered && !_explorerContextMenu.IsRegisteredForExecutable();
+
+        using var dlg = new PreferencesDialog(
+            _settings,
+            _palette,
+            initialCategoryIndex,
+            isRegistered,
+            isPathMismatch);
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        _settings.FavoriteFileLinks = SessionService.SanitizeFavoriteFileLinks(dlg.FavoriteFileLinks);
+        _settings.TabWidth = dlg.TabWidth;
+        _settings.UseSpacesForTabs = dlg.UseSpacesForTabs;
+        _settings.LargeFileThresholdMb = dlg.LargeFileThresholdMb;
+        ApplySettingsToAllEditors();
+        RebuildFavoriteLinksMenu();
+
+        if (dlg.EnableExplorerContextMenu)
+        {
+            if (!_explorerContextMenu.IsRegisteredForExecutable())
+            {
+                ApplyExplorerContextMenuSetting(enable: true, showConfirmation: false);
+            }
+        }
+        else if (isRegistered)
+        {
+            ApplyExplorerContextMenuSetting(enable: false, showConfirmation: false);
+        }
+    }
+
+    private void ToggleExplorerContextMenu()
+    {
+        var enable = !_explorerContextMenu.IsRegisteredForExecutable();
+        ApplyExplorerContextMenuSetting(enable, showConfirmation: true);
+    }
+
+    private void ApplyExplorerContextMenuSetting(bool enable, bool showConfirmation)
+    {
+        try
+        {
+            if (enable)
+            {
+                _explorerContextMenu.Register();
+                if (showConfirmation)
+                {
+                    MessageBox.Show(
+                        this,
+                        $"已將「{ExplorerContextMenuService.MenuDisplayText}」加入檔案總管右鍵選單。\n\nWindows 11 若未於第一層顯示，請點選「顯示更多選項」或按 Shift + 右鍵。",
+                        "MyNotepad",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+            }
+            else
+            {
+                _explorerContextMenu.Unregister();
+                if (showConfirmation)
+                {
+                    MessageBox.Show(
+                        this,
+                        "已從檔案總管右鍵選單移除 MyNotepad。",
+                        "MyNotepad",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+            }
+
+            _explorerContextMenuItem.Checked = _explorerContextMenu.IsRegisteredForExecutable();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                $"無法更新檔案總管右鍵選單設定：{ex.Message}",
+                "MyNotepad",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+    }
+
+    private void AddActiveFileToFavoriteLinks()
+    {
+        var filePath = ActiveTab?.FilePath;
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return;
+        }
+
+        var fullPath = Path.GetFullPath(filePath);
+        if (_settings.FavoriteFileLinks.Any(l => l.FilePath.Equals(fullPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        _settings.FavoriteFileLinks.Add(new FavoriteFileLink
+        {
+            Name = Path.GetFileName(fullPath),
+            FilePath = fullPath
+        });
+        _backupCoordinator.EnqueueSaveSettings(_settings);
+        RebuildFavoriteLinksMenu();
+    }
+
+    private void RecordRecentFile(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return;
+        }
+
+        SessionService.RecordRecentFile(_settings.RecentFiles, Path.GetFullPath(filePath));
+        _backupCoordinator.EnqueueSaveSettings(_settings);
+    }
+
     #endregion
 
-    #region Menu / Toolbar / StatusBar Construction
-
-    private MenuStrip BuildMenuStrip()
-    {
-        var strip = new MenuStrip();
-
-        // File
-        var fileMenu = new ToolStripMenuItem("檔案(&F)");
-        fileMenu.DropDownItems.Add(CreateMenuItem("新增(&N)", Keys.Control | Keys.N, () => CreateNewTab()));
-        fileMenu.DropDownItems.Add(CreateMenuItem("開啟(&O)...", Keys.Control | Keys.O, OpenFilesDialog));
-        fileMenu.DropDownItems.Add(CreateMenuItem("重新開啟剛關閉的頁簽", Keys.Control | Keys.Shift | Keys.T, ReopenLastClosedTab));
-        fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add(CreateMenuItem("儲存(&S)", Keys.Control | Keys.S, () => SaveTab(ActiveTab)));
-        fileMenu.DropDownItems.Add(CreateMenuItem("另存新檔(&A)...", Keys.Control | Keys.Shift | Keys.S, () => SaveTab(ActiveTab, forceSaveAs: true)));
-        fileMenu.DropDownItems.Add(CreateMenuItem("全部儲存", Keys.Control | Keys.Alt | Keys.S, SaveAllTabs));
-        fileMenu.DropDownItems.Add(CreateMenuItem("從磁碟重新載入", Keys.None, ReloadActiveTabFromDisk));
-        fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add(CreateMenuItem("關閉頁簽(&W)", Keys.Control | Keys.W, () => CloseTabWithPromptIfDirty(_activeTabIndex)));
-        fileMenu.DropDownItems.Add(CreateMenuItem("關閉其他頁簽", Keys.None, () => CloseOtherTabs(_activeTabIndex)));
-        fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add(CreateMenuItem("結束（自動暫存不詢問）(&X)", Keys.Alt | Keys.F4, Close));
-
-        // Edit
-        var editMenu = new ToolStripMenuItem("編輯(&E)");
-        editMenu.DropDownItems.Add(CreateMenuItem("復原(&U)", Keys.Control | Keys.Z, () => ActiveTab?.Editor?.Undo()));
-        editMenu.DropDownItems.Add(CreateMenuItem("重做(&R)", Keys.Control | Keys.Y, () => ActiveTab?.Editor?.Redo()));
-        editMenu.DropDownItems.Add(new ToolStripSeparator());
-        editMenu.DropDownItems.Add(CreateMenuItem("剪下(&T)", Keys.Control | Keys.X, () => ActiveTab?.Editor?.Cut()));
-        editMenu.DropDownItems.Add(CreateMenuItem("複製(&C)", Keys.Control | Keys.C, () => ActiveTab?.Editor?.Copy()));
-        editMenu.DropDownItems.Add(CreateMenuItem("貼上(&P)", Keys.Control | Keys.V, () => ActiveTab?.Editor?.Paste()));
-        editMenu.DropDownItems.Add(CreateMenuItem("全選(&A)", Keys.Control | Keys.A, () => ActiveTab?.Editor?.SelectAll()));
-        editMenu.DropDownItems.Add(new ToolStripSeparator());
-        editMenu.DropDownItems.Add(CreateMenuItem("複製目前行", Keys.Control | Keys.D, DuplicateCurrentLine));
-        editMenu.DropDownItems.Add(CreateMenuItem("刪除目前行", Keys.Control | Keys.L, DeleteCurrentLine));
-        editMenu.DropDownItems.Add(CreateMenuItem("上移目前行", Keys.Control | Keys.Shift | Keys.Up, () => MoveCurrentLine(up: true)));
-        editMenu.DropDownItems.Add(CreateMenuItem("下移目前行", Keys.Control | Keys.Shift | Keys.Down, () => MoveCurrentLine(up: false)));
-        editMenu.DropDownItems.Add(new ToolStripSeparator());
-        editMenu.DropDownItems.Add(CreateMenuItem("轉為大寫", Keys.Control | Keys.Shift | Keys.U, () => TransformSelectionCase(upper: true)));
-        editMenu.DropDownItems.Add(CreateMenuItem("轉為小寫", Keys.Control | Keys.U, () => TransformSelectionCase(upper: false)));
-
-        // Search
-        var searchMenu = new ToolStripMenuItem("搜尋(&S)");
-        searchMenu.DropDownItems.Add(CreateMenuItem("尋找(&F)...", Keys.Control | Keys.F, () => ShowFindDialog(focusReplace: false)));
-        searchMenu.DropDownItems.Add(CreateMenuItem("找下一個", Keys.F3, () => { if (_findDialog is not null) FindNext(_findDialog.GetOptions()); else ShowFindDialog(false); }));
-        searchMenu.DropDownItems.Add(CreateMenuItem("找上一個", Keys.Shift | Keys.F3, () => { if (_findDialog is not null) FindPrevious(_findDialog.GetOptions()); else ShowFindDialog(false); }));
-        searchMenu.DropDownItems.Add(CreateMenuItem("取代(&H)...", Keys.Control | Keys.H, () => ShowFindDialog(focusReplace: true)));
-        searchMenu.DropDownItems.Add(CreateMenuItem("跨頁簽尋找...", Keys.Control | Keys.Shift | Keys.F, () => ShowFindDialog(focusReplace: false)));
-        searchMenu.DropDownItems.Add(CreateMenuItem("跳至行號(&G)...", Keys.Control | Keys.G, ShowGoToLineDialog));
-        searchMenu.DropDownItems.Add(new ToolStripSeparator());
-        searchMenu.DropDownItems.Add(CreateMenuItem("切換書籤", Keys.Control | Keys.F2, () => { if (ActiveTab?.Editor is { } ed) ScintillaEditorFactory.ToggleBookmark(ed, ed.CurrentLine); }));
-        searchMenu.DropDownItems.Add(CreateMenuItem("下一個書籤", Keys.F2, () => { if (ActiveTab?.Editor is { } ed) ScintillaEditorFactory.JumpToNextBookmark(ed, reverse: false); }));
-        searchMenu.DropDownItems.Add(CreateMenuItem("上一個書籤", Keys.Shift | Keys.F2, () => { if (ActiveTab?.Editor is { } ed) ScintillaEditorFactory.JumpToNextBookmark(ed, reverse: true); }));
-        searchMenu.DropDownItems.Add(CreateMenuItem("清除全部書籤", Keys.None, () => { if (ActiveTab?.Editor is { } ed) ScintillaEditorFactory.ClearAllBookmarks(ed); }));
-
-        // View
-        var viewMenu = new ToolStripMenuItem("檢視(&V)");
-        _wordWrapMenuItem = new ToolStripMenuItem("自動換行", null, (_, _) => { _settings.WordWrap = _wordWrapMenuItem.Checked; _tbWordWrap.Checked = _settings.WordWrap; ApplySettingsToAllEditors(); }) { CheckOnClick = true, Checked = _settings.WordWrap };
-        _lineNumbersMenuItem = new ToolStripMenuItem("顯示行號", null, (_, _) => { _settings.ShowLineNumbers = _lineNumbersMenuItem.Checked; ApplySettingsToAllEditors(); }) { CheckOnClick = true, Checked = _settings.ShowLineNumbers };
-        _whitespaceMenuItem = new ToolStripMenuItem("顯示空白字元", null, (_, _) => { _settings.ShowWhitespace = _whitespaceMenuItem.Checked; ApplySettingsToAllEditors(); }) { CheckOnClick = true, Checked = _settings.ShowWhitespace };
-        _eolVisibleMenuItem = new ToolStripMenuItem("顯示換行符號", null, (_, _) => { _settings.ShowEndOfLine = _eolVisibleMenuItem.Checked; ApplySettingsToAllEditors(); }) { CheckOnClick = true, Checked = _settings.ShowEndOfLine };
-        _toolbarMenuItem = new ToolStripMenuItem("顯示工具列", null, (_, _) => { _settings.ShowToolbar = _toolbarMenuItem.Checked; _toolStrip.Visible = _settings.ShowToolbar; _sessionService.SaveSettings(_settings); }) { CheckOnClick = true, Checked = _settings.ShowToolbar };
-
-        var displayModeMenu = new ToolStripMenuItem("顯示模式");
-        _systemModeItem = new ToolStripMenuItem("跟隨系統", null, (_, _) => SetDisplayMode("System"));
-        _lightModeItem = new ToolStripMenuItem("淺色模式", null, (_, _) => SetDisplayMode("Light"));
-        _darkModeItem = new ToolStripMenuItem("深色模式", null, (_, _) => SetDisplayMode("Dark"));
-        displayModeMenu.DropDownItems.AddRange([_systemModeItem, _lightModeItem, _darkModeItem]);
-
-        var themeColorMenu = new ToolStripMenuItem("主題顏色");
-        _themeColorItems.Clear();
-        foreach (var opt in ThemeService.ThemeColors)
-        {
-            var colorId = opt.Id;
-            var item = new ToolStripMenuItem(opt.DisplayName, null, (_, _) => SetThemeColor(colorId))
-            {
-                Image = ToolbarIconFactory.CreateColorSwatch(opt.SwatchColor, _palette.BorderColor)
-            };
-            _themeColorItems[colorId] = item;
-            themeColorMenu.DropDownItems.Add(item);
-        }
-
-        viewMenu.DropDownItems.AddRange([
-            _wordWrapMenuItem, _lineNumbersMenuItem, _whitespaceMenuItem, _eolVisibleMenuItem, _toolbarMenuItem,
-            new ToolStripSeparator(),
-            displayModeMenu,
-            themeColorMenu,
-            CreateMenuItem("字型設定...", Keys.None, ChooseFontDialog),
-            new ToolStripSeparator(),
-            CreateMenuItem("放大", Keys.Control | Keys.Oemplus, () => { if (ActiveTab?.Editor is { } ed) ed.ZoomIn(); }),
-            CreateMenuItem("縮小", Keys.Control | Keys.OemMinus, () => { if (ActiveTab?.Editor is { } ed) ed.ZoomOut(); }),
-            CreateMenuItem("重設縮放", Keys.Control | Keys.D0, () => { if (ActiveTab?.Editor is { } ed) ed.Zoom = 0; })
-        ]);
-
-        // Encoding
-        var encMenu = new ToolStripMenuItem("編碼(&C)");
-        foreach (var enc in EncodingService.SupportedEncodings)
-        {
-            var encName = enc;
-            encMenu.DropDownItems.Add(new ToolStripMenuItem($"轉換為 {encName}", null, (_, _) => SetActiveTabEncoding(encName, reloadFromDisk: false)));
-        }
-
-        encMenu.DropDownItems.Add(new ToolStripSeparator());
-        var reloadEncMenu = new ToolStripMenuItem("以指定編碼重新載入");
-        foreach (var enc in EncodingService.SupportedEncodings)
-        {
-            var encName = enc;
-            reloadEncMenu.DropDownItems.Add(new ToolStripMenuItem(encName, null, (_, _) => SetActiveTabEncoding(encName, reloadFromDisk: true)));
-        }
-
-        encMenu.DropDownItems.Add(reloadEncMenu);
-
-        // EOL
-        var eolMenu = new ToolStripMenuItem("換行(&L)");
-        eolMenu.DropDownItems.Add(new ToolStripMenuItem("Windows (CRLF)", null, (_, _) => SetActiveTabEol("CRLF")));
-        eolMenu.DropDownItems.Add(new ToolStripMenuItem("Unix / Linux (LF)", null, (_, _) => SetActiveTabEol("LF")));
-        eolMenu.DropDownItems.Add(new ToolStripMenuItem("Classic Mac (CR)", null, (_, _) => SetActiveTabEol("CR")));
-
-        // Language
-        var langMenu = new ToolStripMenuItem("語法(&G)");
-        langMenu.DropDownItems.Add(new ToolStripMenuItem("自動偵測（依副檔名）", null, (_, _) =>
-        {
-            if (ActiveTab is { } doc)
-            {
-                SetActiveTabLanguage(LanguageService.DetectFromFilePath(doc.FilePath));
-            }
-        }));
-        langMenu.DropDownItems.Add(new ToolStripSeparator());
-        _languageMenuItems.Clear();
-        foreach (var lang in LanguageService.Languages)
-        {
-            var langId = lang.Id;
-            var item = new ToolStripMenuItem(lang.DisplayName, null, (_, _) => SetActiveTabLanguage(langId));
-            _languageMenuItems[langId] = item;
-            langMenu.DropDownItems.Add(item);
-        }
-
-        // Help
-        var helpMenu = new ToolStripMenuItem("說明(&H)");
-        helpMenu.DropDownItems.Add(CreateMenuItem("開啟暫存資料夾", Keys.None, () =>
-        {
-            _paths.EnsureDirectories();
-            Process.Start("explorer.exe", _paths.DataDirectory);
-        }));
-        helpMenu.DropDownItems.Add(CreateMenuItem("關於 mynotepad", Keys.None, ShowAboutDialog));
-
-        strip.Items.AddRange([fileMenu, editMenu, searchMenu, viewMenu, encMenu, eolMenu, langMenu, helpMenu]);
-        return strip;
-    }
-
-    private ToolStrip BuildToolStrip()
-    {
-        var ts = new ToolStrip
-        {
-            GripStyle = ToolStripGripStyle.Hidden,
-            ImageScalingSize = new Size(18, 18),
-            Padding = new Padding(4, 2, 4, 2)
-        };
-
-        _tbNew = CreateIconButton("新增頁簽 (Ctrl+N)", () => CreateNewTab());
-        _tbOpen = CreateIconButton("開啟檔案 (Ctrl+O)", OpenFilesDialog);
-        _tbSave = CreateIconButton("儲存 (Ctrl+S)", () => SaveTab(ActiveTab));
-        _tbSaveAll = CreateIconButton("全部儲存 (Ctrl+Alt+S)", SaveAllTabs);
-        _tbUndo = CreateIconButton("復原 (Ctrl+Z)", () => ActiveTab?.Editor?.Undo());
-        _tbRedo = CreateIconButton("重做 (Ctrl+Y)", () => ActiveTab?.Editor?.Redo());
-        _tbFind = CreateIconButton("尋找 (Ctrl+F)", () => ShowFindDialog(false));
-        _tbReplace = CreateIconButton("取代 (Ctrl+H)", () => ShowFindDialog(true));
-        _tbWordWrap = CreateIconButton("切換自動換行", () =>
-        {
-            _wordWrapMenuItem.Checked = !_wordWrapMenuItem.Checked;
-            _settings.WordWrap = _wordWrapMenuItem.Checked;
-            _tbWordWrap.Checked = _settings.WordWrap;
-            ApplySettingsToAllEditors();
-        });
-        _tbWordWrap.Checked = _settings.WordWrap;
-
-        _tbDisplayMode = CreateIconButton("切換顯示模式（淺色/深色）", () => SetDisplayMode(_palette.IsDark ? "Light" : "Dark"));
-
-        ts.Items.AddRange([
-            _tbNew, _tbOpen, _tbSave, _tbSaveAll,
-            new ToolStripSeparator(),
-            _tbUndo, _tbRedo,
-            new ToolStripSeparator(),
-            _tbFind, _tbReplace,
-            new ToolStripSeparator(),
-            _tbWordWrap, _tbDisplayMode
-        ]);
-
-        return ts;
-    }
-
-    private static ToolStripButton CreateIconButton(string tooltip, Action action)
-    {
-        var btn = new ToolStripButton
-        {
-            DisplayStyle = ToolStripItemDisplayStyle.Image,
-            ImageScaling = ToolStripItemImageScaling.None,
-            ToolTipText = tooltip,
-            AccessibleName = tooltip,
-            AutoSize = false,
-            Size = new Size(28, 26),
-            Margin = new Padding(1, 1, 1, 1)
-        };
-        btn.Click += (_, _) => action();
-        return btn;
-    }
-
-    private void RefreshToolbarIcons(ThemePalette palette)
-    {
-        SetButtonImage(_tbNew, ToolbarIconFactory.Create(ToolbarIconKind.NewFile, palette));
-        SetButtonImage(_tbOpen, ToolbarIconFactory.Create(ToolbarIconKind.OpenFile, palette));
-        SetButtonImage(_tbSave, ToolbarIconFactory.Create(ToolbarIconKind.Save, palette));
-        SetButtonImage(_tbSaveAll, ToolbarIconFactory.Create(ToolbarIconKind.SaveAll, palette));
-        SetButtonImage(_tbUndo, ToolbarIconFactory.Create(ToolbarIconKind.Undo, palette));
-        SetButtonImage(_tbRedo, ToolbarIconFactory.Create(ToolbarIconKind.Redo, palette));
-        SetButtonImage(_tbFind, ToolbarIconFactory.Create(ToolbarIconKind.Find, palette));
-        SetButtonImage(_tbReplace, ToolbarIconFactory.Create(ToolbarIconKind.Replace, palette));
-        SetButtonImage(_tbWordWrap, ToolbarIconFactory.Create(ToolbarIconKind.WordWrap, palette));
-        SetButtonImage(
-            _tbDisplayMode,
-            ToolbarIconFactory.Create(palette.IsDark ? ToolbarIconKind.DisplayModeDark : ToolbarIconKind.DisplayModeLight, palette));
-        _tbDisplayMode.ToolTipText = palette.IsDark ? "切換為淺色模式" : "切換為深色模式";
-        _tbWordWrap.Checked = _settings.WordWrap;
-    }
-
-    private static void SetButtonImage(ToolStripItem item, Image newImage)
-    {
-        var old = item.Image;
-        item.Image = newImage;
-        old?.Dispose();
-    }
-
-    private static ToolStripMenuItem CreateMenuItem(string text, Keys shortcut, Action action)
-    {
-        var item = new ToolStripMenuItem(text);
-        if (shortcut != Keys.None)
-        {
-            item.ShortcutKeys = shortcut;
-        }
-
-        item.Click += (_, _) => action();
-        return item;
-    }
-
-    private void ShowEolQuickMenu()
-    {
-        var menu = new ContextMenuStrip { Renderer = ThemeService.CreateToolStripRenderer(_palette) };
-        menu.Items.Add("Windows (CRLF)", null, (_, _) => SetActiveTabEol("CRLF"));
-        menu.Items.Add("Unix (LF)", null, (_, _) => SetActiveTabEol("LF"));
-        menu.Items.Add("Mac (CR)", null, (_, _) => SetActiveTabEol("CR"));
-        menu.Show(Cursor.Position);
-    }
-
-    private void ShowEncodingQuickMenu()
-    {
-        var menu = new ContextMenuStrip { Renderer = ThemeService.CreateToolStripRenderer(_palette) };
-        foreach (var enc in EncodingService.SupportedEncodings)
-        {
-            var encName = enc;
-            menu.Items.Add(encName, null, (_, _) => SetActiveTabEncoding(encName, reloadFromDisk: false));
-        }
-
-        menu.Show(Cursor.Position);
-    }
-
-    private void ShowLanguageQuickMenu()
-    {
-        var menu = new ContextMenuStrip { Renderer = ThemeService.CreateToolStripRenderer(_palette) };
-        foreach (var lang in LanguageService.Languages)
-        {
-            var langId = lang.Id;
-            menu.Items.Add(lang.DisplayName, null, (_, _) => SetActiveTabLanguage(langId));
-        }
-
-        menu.Show(Cursor.Position);
-    }
-
-    private void UpdateThemeMenuChecks()
-    {
-        _systemModeItem.Checked = _settings.DisplayMode.Equals("System", StringComparison.OrdinalIgnoreCase);
-        _lightModeItem.Checked = _settings.DisplayMode.Equals("Light", StringComparison.OrdinalIgnoreCase);
-        _darkModeItem.Checked = _settings.DisplayMode.Equals("Dark", StringComparison.OrdinalIgnoreCase);
-
-        var activeColor = ThemeService.GetColorOption(_settings.ThemeColor).Id;
-        foreach (var (id, item) in _themeColorItems)
-        {
-            item.Checked = id.Equals(activeColor, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
-    private void UpdateLanguageMenuChecks()
-    {
-        var currentLang = ActiveTab?.LanguageId ?? "text";
-        foreach (var (id, item) in _languageMenuItems)
-        {
-            item.Checked = id.Equals(currentLang, StringComparison.OrdinalIgnoreCase);
-        }
-    }
+    #region StatusBar & About
 
     private void UpdateWindowTitle()
     {
         var doc = ActiveTab;
         if (doc is null)
         {
-            Text = "mynotepad";
+            Text = "MyNotepad";
             return;
         }
 
         var dirtyMark = doc.IsDirty ? "* " : string.Empty;
         var pathDisplay = string.IsNullOrEmpty(doc.FilePath) ? doc.Title : doc.FilePath;
-        Text = $"{dirtyMark}{pathDisplay} - mynotepad";
+        Text = $"{dirtyMark}{pathDisplay} - MyNotepad";
     }
 
     private void UpdateStatusBar()
@@ -2006,41 +2356,69 @@ public sealed class MainForm : Form
             var pos = editor.CurrentPosition;
             var line = editor.LineFromPosition(pos) + 1;
             var col = editor.GetColumn(pos) + 1;
-            var selLen = Math.Abs(editor.SelectionEnd - editor.SelectionStart);
-            _statusPos.Text = selLen > 0 ? $"Ln {line}, Col {col} (Sel {selLen})" : $"Ln {line}, Col {col}";
-            _statusInfo.Text = $"{editor.TextLength:N0} bytes | {editor.Lines.Count:N0} lines{(doc.IsLargeFileMode ? " [Large File]" : string.Empty)}";
+            if (editor.SelectionStart != editor.SelectionEnd)
+            {
+                var selStart = Math.Min(editor.SelectionStart, editor.SelectionEnd);
+                var selEnd = Math.Max(editor.SelectionStart, editor.SelectionEnd);
+                var selChars = ScintillaEditorFactory.CountUtf16CodeUnits(editor, selStart, selEnd);
+                var selLines = editor.LineFromPosition(selEnd) - editor.LineFromPosition(selStart) + 1;
+                _statusPos.Text = selLines > 1
+                    ? $"Ln {line}, Col {col} (Sel {selChars:N0} 字元, {selLines:N0} 行)"
+                    : $"Ln {line}, Col {col} (Sel {selChars:N0} 字元)";
+            }
+            else
+            {
+                _statusPos.Text = $"Ln {line}, Col {col}";
+            }
+
+            var badges = string.Concat(
+                doc.IsLargeFileMode ? " [Large File]" : string.Empty,
+                doc.IsMonitoring ? " [監控中]" : string.Empty);
+            _statusInfo.Text = $"{editor.TextLength:N0} bytes | {editor.Lines.Count:N0} lines{badges}";
             _statusZoom.Text = $"{Math.Max(10, 100 + (editor.Zoom * 10))}%";
         }
 
         _statusEol.Text = doc.EolMode;
         _statusEncoding.Text = doc.EncodingName;
         _statusLanguage.Text = LanguageService.GetById(doc.LanguageId).DisplayName;
-        UpdateLanguageMenuChecks();
     }
 
     private void ShowAboutDialog()
     {
-        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+        var assembly = Assembly.GetExecutingAssembly();
+        var infoVer = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrEmpty(infoVer))
+        {
+            var plusIdx = infoVer.IndexOf('+');
+            if (plusIdx >= 0)
+            {
+                infoVer = infoVer[..plusIdx];
+            }
+        }
+
+        var version = !string.IsNullOrEmpty(infoVer)
+            ? infoVer
+            : assembly.GetName().Version?.ToString(3) ?? "1.0.0";
         var mode = _paths.IsPortable ? "Portable 免安裝模式" : "標準模式";
         MessageBox.Show(
             this,
-            $"mynotepad v{version}\n\n輕量、快速啟動的 Windows 純文字編輯器（Scintilla 5 + .NET 10）。\n\n執行模式：{mode}\n資料目錄：{_paths.DataDirectory}",
-            "關於 mynotepad",
+            $"MyNotepad v{version}\n\n輕量、快速啟動的 Windows 純文字編輯器（Scintilla 5 + .NET 10）。\n\n執行模式：{mode}\n資料目錄：{_paths.DataDirectory}",
+            "關於 MyNotepad",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
     }
 
     #endregion
 
-    #region Helpers (Window Bounds, Icon, UTF-8 Position Mapping)
+    #region Helpers (Window Bounds, Icon)
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.Tab))
         {
-            if (_tabs.Count > 1)
+            if (_workspace.Tabs.Count > 1)
             {
-                SwitchToTab((_activeTabIndex + 1) % _tabs.Count);
+                SwitchToTab((_workspace.ActiveTabIndex + 1) % _workspace.Tabs.Count);
             }
 
             return true;
@@ -2048,12 +2426,25 @@ public sealed class MainForm : Form
 
         if (keyData == (Keys.Control | Keys.Shift | Keys.Tab))
         {
-            if (_tabs.Count > 1)
+            if (_workspace.Tabs.Count > 1)
             {
-                SwitchToTab((_activeTabIndex - 1 + _tabs.Count) % _tabs.Count);
+                SwitchToTab((_workspace.ActiveTabIndex - 1 + _workspace.Tabs.Count) % _workspace.Tabs.Count);
             }
 
             return true;
+        }
+
+        if ((keyData & Keys.Modifiers) == Keys.Control)
+        {
+            var keyCode = keyData & Keys.KeyCode;
+            if (keyCode >= Keys.D1 && keyCode <= Keys.D9 && _workspace.Tabs.Count > 0)
+            {
+                var targetIdx = keyCode == Keys.D9
+                    ? _workspace.Tabs.Count - 1
+                    : Math.Min(keyCode - Keys.D1, _workspace.Tabs.Count - 1);
+                SwitchToTab(targetIdx);
+                return true;
+            }
         }
 
         return base.ProcessCmdKey(ref msg, keyData);
@@ -2078,33 +2469,6 @@ public sealed class MainForm : Form
 
         doc.CaretPosition = doc.Editor.CurrentPosition;
         doc.FirstVisibleLine = doc.Editor.FirstVisibleLine;
-    }
-
-    private static int BytePosToCharIndex(string text, int bytePos)
-    {
-        if (bytePos <= 0 || text.Length == 0)
-        {
-            return 0;
-        }
-
-        var utf8 = System.Text.Encoding.UTF8;
-        var bytes = utf8.GetBytes(text);
-        var clamped = Math.Clamp(bytePos, 0, bytes.Length);
-        return utf8.GetCharCount(bytes, 0, clamped);
-    }
-
-    private static int CharIndexToBytePos(string text, int charIndex)
-    {
-        var clamped = Math.Clamp(charIndex, 0, text.Length);
-        return System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(0, clamped));
-    }
-
-    private static void SelectCharRange(Scintilla editor, string text, int charIndex, int charLength)
-    {
-        var byteStart = CharIndexToBytePos(text, charIndex);
-        var byteEnd = CharIndexToBytePos(text, charIndex + charLength);
-        editor.SetSelection(byteEnd, byteStart);
-        editor.ScrollCaret();
     }
 
     private void RestoreWindowBounds()
