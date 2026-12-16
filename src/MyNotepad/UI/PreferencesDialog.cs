@@ -20,12 +20,22 @@ public sealed class PreferencesDialog : Form
     private readonly Button _moveDownButton;
     private readonly Button _removeLinkButton;
 
+    private readonly ComboBox _displayModeCombo;
+    private readonly ComboBox _themeColorCombo;
+    private readonly Panel _themeColorSwatch;
     private readonly NumericUpDown _tabWidthInput;
     private readonly CheckBox _useSpacesCheckBox;
     private readonly NumericUpDown _largeFileThresholdInput;
     private readonly CheckBox _explorerContextMenuCheckBox;
 
     public IReadOnlyList<FavoriteFileLink> FavoriteFileLinks => _workingLinks;
+    public string DisplayMode => _displayModeCombo.SelectedIndex switch
+    {
+        1 => "Light",
+        2 => "Dark",
+        _ => "System"
+    };
+    public string ThemeColor => (_themeColorCombo.SelectedItem as ThemeColorOption)?.Id ?? ThemeService.ThemeColors[0].Id;
     public int TabWidth => (int)_tabWidthInput.Value;
     public bool UseSpacesForTabs => _useSpacesCheckBox.Checked;
     public int LargeFileThresholdMb => (int)_largeFileThresholdInput.Value;
@@ -235,13 +245,13 @@ public sealed class PreferencesDialog : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
-            RowCount = 7,
+            RowCount = 9,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
         generalLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         generalLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        for (var i = 0; i < 7; i++)
+        for (var i = 0; i < 9; i++)
         {
             generalLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         }
@@ -254,6 +264,96 @@ public sealed class PreferencesDialog : Form
             Anchor = AnchorStyles.Left,
             Margin = new Padding(0, 0, 0, 14)
         };
+
+        var displayModeLabel = new Label
+        {
+            Text = "顯示模式：",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 6, 16, 6)
+        };
+
+        _displayModeCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat,
+            Width = 180,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 0, 4),
+            AccessibleName = "顯示模式"
+        };
+        _displayModeCombo.Items.AddRange(["跟隨系統", "淺色模式", "深色模式"]);
+        _displayModeCombo.SelectedIndex = currentSettings.DisplayMode.ToLowerInvariant() switch
+        {
+            "light" => 1,
+            "dark" => 2,
+            _ => 0
+        };
+
+        var themeColorLabel = new Label
+        {
+            Text = "主題顏色：",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 6, 16, 6)
+        };
+
+        var themeColorRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 0, 4),
+            Padding = Padding.Empty
+        };
+
+        _themeColorSwatch = new Panel
+        {
+            Size = new Size(18, 18),
+            BorderStyle = BorderStyle.FixedSingle,
+            Margin = new Padding(0, 3, 8, 0),
+            TabStop = false
+        };
+
+        _themeColorCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat,
+            Width = 154,
+            DisplayMember = nameof(ThemeColorOption.DisplayName),
+            Anchor = AnchorStyles.Left,
+            Margin = Padding.Empty,
+            AccessibleName = "主題顏色"
+        };
+        _themeColorCombo.Items.AddRange(ThemeService.ThemeColors);
+        var activeColorId = ThemeService.GetColorOption(currentSettings.ThemeColor).Id;
+        for (var i = 0; i < _themeColorCombo.Items.Count; i++)
+        {
+            if (_themeColorCombo.Items[i] is ThemeColorOption opt
+                && opt.Id.Equals(activeColorId, StringComparison.OrdinalIgnoreCase))
+            {
+                _themeColorCombo.SelectedIndex = i;
+                break;
+            }
+        }
+
+        if (_themeColorCombo.SelectedIndex < 0)
+        {
+            _themeColorCombo.SelectedIndex = 0;
+        }
+
+        _themeColorSwatch.BackColor = (ThemeService.GetColorOption(currentSettings.ThemeColor)).SwatchColor;
+        _themeColorCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_themeColorCombo.SelectedItem is ThemeColorOption opt)
+            {
+                _themeColorSwatch.BackColor = opt.SwatchColor;
+            }
+        };
+
+        themeColorRow.Controls.Add(_themeColorSwatch);
+        themeColorRow.Controls.Add(_themeColorCombo);
 
         var tabWidthLabel = new Label
         {
@@ -340,22 +440,28 @@ public sealed class PreferencesDialog : Form
         generalLayout.Controls.Add(genTitle, 0, 0);
         generalLayout.SetColumnSpan(genTitle, 2);
 
-        generalLayout.Controls.Add(tabWidthLabel, 0, 1);
-        generalLayout.Controls.Add(_tabWidthInput, 1, 1);
+        generalLayout.Controls.Add(displayModeLabel, 0, 1);
+        generalLayout.Controls.Add(_displayModeCombo, 1, 1);
 
-        generalLayout.Controls.Add(_useSpacesCheckBox, 0, 2);
+        generalLayout.Controls.Add(themeColorLabel, 0, 2);
+        generalLayout.Controls.Add(themeColorRow, 1, 2);
+
+        generalLayout.Controls.Add(tabWidthLabel, 0, 3);
+        generalLayout.Controls.Add(_tabWidthInput, 1, 3);
+
+        generalLayout.Controls.Add(_useSpacesCheckBox, 0, 4);
         generalLayout.SetColumnSpan(_useSpacesCheckBox, 2);
 
-        generalLayout.Controls.Add(largeFileLabel, 0, 3);
-        generalLayout.Controls.Add(_largeFileThresholdInput, 1, 3);
+        generalLayout.Controls.Add(largeFileLabel, 0, 5);
+        generalLayout.Controls.Add(_largeFileThresholdInput, 1, 5);
 
-        generalLayout.Controls.Add(integrationTitle, 0, 4);
+        generalLayout.Controls.Add(integrationTitle, 0, 6);
         generalLayout.SetColumnSpan(integrationTitle, 2);
 
-        generalLayout.Controls.Add(_explorerContextMenuCheckBox, 0, 5);
+        generalLayout.Controls.Add(_explorerContextMenuCheckBox, 0, 7);
         generalLayout.SetColumnSpan(_explorerContextMenuCheckBox, 2);
 
-        generalLayout.Controls.Add(explorerHintLabel, 0, 6);
+        generalLayout.Controls.Add(explorerHintLabel, 0, 8);
         generalLayout.SetColumnSpan(explorerHintLabel, 2);
 
         _generalPage.Controls.Add(generalLayout);
@@ -370,7 +476,7 @@ public sealed class PreferencesDialog : Form
         AcceptButton = okButton;
         CancelButton = cancelButton;
 
-        ApplyTheme(navPanel, footerPanel, contentHost, listContainer, [favTitle, genTitle, tabWidthLabel, largeFileLabel, integrationTitle], [okButton, cancelButton]);
+        ApplyTheme(navPanel, footerPanel, contentHost, listContainer, [favTitle, genTitle, displayModeLabel, themeColorLabel, tabWidthLabel, largeFileLabel, integrationTitle], [okButton, cancelButton]);
 
         RefreshLinksListView();
         _categoryList.SelectedIndex = Math.Clamp(initialCategoryIndex, 0, _categoryList.Items.Count - 1);
@@ -432,6 +538,12 @@ public sealed class PreferencesDialog : Form
 
         _useSpacesCheckBox.ForeColor = _palette.TextPrimary;
         _explorerContextMenuCheckBox.ForeColor = _palette.TextPrimary;
+        foreach (var combo in new[] { _displayModeCombo, _themeColorCombo })
+        {
+            combo.BackColor = _palette.EditorBack;
+            combo.ForeColor = _palette.TextPrimary;
+        }
+
         foreach (var num in new[] { _tabWidthInput, _largeFileThresholdInput })
         {
             num.BackColor = _palette.EditorBack;

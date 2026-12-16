@@ -52,14 +52,10 @@ public sealed partial class MainForm : Form
     private ToolStripMenuItem _whitespaceMenuItem = null!;
     private ToolStripMenuItem _eolVisibleMenuItem = null!;
     private ToolStripMenuItem _toolbarMenuItem = null!;
-    private ToolStripMenuItem _systemModeItem = null!;
-    private ToolStripMenuItem _lightModeItem = null!;
-    private ToolStripMenuItem _darkModeItem = null!;
     private ToolStripMenuItem _favoriteLinksMenuItem = null!;
     private ToolStripMenuItem _recentFilesMenuItem = null!;
     private ToolStripMenuItem _monitorFileMenuItem = null!;
     private ToolStripMenuItem _explorerContextMenuItem = null!;
-    private readonly Dictionary<string, ToolStripMenuItem> _themeColorItems = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ToolStripMenuItem> _languageMenuItems = new(StringComparer.OrdinalIgnoreCase);
 
     private ToolStripButton _tbNew = null!;
@@ -2070,7 +2066,6 @@ public sealed partial class MainForm : Form
         }
 
         RefreshToolbarIcons(palette);
-        UpdateThemeMenuChecks();
     }
 
     private void SetDisplayMode(string displayMode)
@@ -2224,6 +2219,15 @@ public sealed partial class MainForm : Form
         _settings.TabWidth = dlg.TabWidth;
         _settings.UseSpacesForTabs = dlg.UseSpacesForTabs;
         _settings.LargeFileThresholdMb = dlg.LargeFileThresholdMb;
+        var themeChanged = !_settings.DisplayMode.Equals(dlg.DisplayMode, StringComparison.OrdinalIgnoreCase)
+            || !ThemeService.GetColorOption(_settings.ThemeColor).Id.Equals(dlg.ThemeColor, StringComparison.OrdinalIgnoreCase);
+        if (themeChanged)
+        {
+            _settings.DisplayMode = dlg.DisplayMode;
+            _settings.ThemeColor = dlg.ThemeColor;
+            ApplyTheme(ThemeService.Resolve(_settings.DisplayMode, _settings.ThemeColor));
+        }
+
         ApplySettingsToAllEditors();
         RebuildFavoriteLinksMenu();
 

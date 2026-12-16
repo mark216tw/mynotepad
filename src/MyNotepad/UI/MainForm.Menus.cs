@@ -177,30 +177,9 @@ public sealed partial class MainForm
         _eolVisibleMenuItem = new ToolStripMenuItem("顯示換行符號", null, (_, _) => { _settings.ShowEndOfLine = _eolVisibleMenuItem.Checked; ApplySettingsToAllEditors(); }) { CheckOnClick = true, Checked = _settings.ShowEndOfLine };
         _toolbarMenuItem = new ToolStripMenuItem("顯示工具列", null, (_, _) => { _settings.ShowToolbar = _toolbarMenuItem.Checked; _toolStrip.Visible = _settings.ShowToolbar; _backupCoordinator.EnqueueSaveSettings(_settings); }) { CheckOnClick = true, Checked = _settings.ShowToolbar };
 
-        var displayModeMenu = new ToolStripMenuItem("顯示模式");
-        _systemModeItem = new ToolStripMenuItem("跟隨系統", null, (_, _) => SetDisplayMode("System"));
-        _lightModeItem = new ToolStripMenuItem("淺色模式", null, (_, _) => SetDisplayMode("Light"));
-        _darkModeItem = new ToolStripMenuItem("深色模式", null, (_, _) => SetDisplayMode("Dark"));
-        displayModeMenu.DropDownItems.AddRange([_systemModeItem, _lightModeItem, _darkModeItem]);
-
-        var themeColorMenu = new ToolStripMenuItem("主題顏色");
-        _themeColorItems.Clear();
-        foreach (var opt in ThemeService.ThemeColors)
-        {
-            var colorId = opt.Id;
-            var item = new ToolStripMenuItem(opt.DisplayName, null, (_, _) => SetThemeColor(colorId))
-            {
-                Image = ToolbarIconFactory.CreateColorSwatch(opt.SwatchColor, _palette.BorderColor)
-            };
-            _themeColorItems[colorId] = item;
-            themeColorMenu.DropDownItems.Add(item);
-        }
-
         viewMenu.DropDownItems.AddRange([
             _wordWrapMenuItem, _lineNumbersMenuItem, _whitespaceMenuItem, _eolVisibleMenuItem, _toolbarMenuItem,
             new ToolStripSeparator(),
-            displayModeMenu,
-            themeColorMenu,
             CreateMenuItem("字型設定...", Keys.None, ChooseFontDialog),
             new ToolStripSeparator(),
             CreateMenuItem("放大", Keys.Control | Keys.Oemplus, () => { if (ActiveTab?.Editor is { } ed) ed.ZoomIn(); }, "Ctrl++"),
@@ -514,19 +493,6 @@ public sealed partial class MainForm
         }
 
         ShowTransientContextMenu(menu, owner: null, Cursor.Position);
-    }
-
-    private void UpdateThemeMenuChecks()
-    {
-        _systemModeItem.Checked = _settings.DisplayMode.Equals("System", StringComparison.OrdinalIgnoreCase);
-        _lightModeItem.Checked = _settings.DisplayMode.Equals("Light", StringComparison.OrdinalIgnoreCase);
-        _darkModeItem.Checked = _settings.DisplayMode.Equals("Dark", StringComparison.OrdinalIgnoreCase);
-
-        var activeColor = ThemeService.GetColorOption(_settings.ThemeColor).Id;
-        foreach (var (id, item) in _themeColorItems)
-        {
-            item.Checked = id.Equals(activeColor, StringComparison.OrdinalIgnoreCase);
-        }
     }
 
     private void UpdateLanguageMenuChecks()

@@ -1,5 +1,22 @@
 # 開發過程紀錄
 
+## 2026-12-16 - v1.6.1
+
+### 目標
+將「顯示模式」與「主題顏色」選項自「檢視」選單移除，改放入偏好設定檢視中統一管理。
+
+### 變更
+- `src/MyNotepad/UI/MainForm.Menus.cs`：移除「檢視」選單中的顯示模式與主題顏色子選單及 `UpdateThemeMenuChecks`；工具列快速切換按鈕保留。
+- `src/MyNotepad/UI/MainForm.cs`：移除相關選單欄位，並於偏好設定確定後比對並套用顯示模式／主題顏色。
+- `src/MyNotepad/UI/PreferencesDialog.cs`：「一般設定」新增顯示模式下拉選單與主題顏色下拉選單（附即時色票預覽）。
+- `Directory.Build.props`、`CHANGELOG.md`：版本遞增至 `1.6.1`。
+
+### 問題與解法
+- 無。
+
+### 待辦
+- 無。
+
 ## 2026-12-14 - v1.6.0
 
 ### 目標
