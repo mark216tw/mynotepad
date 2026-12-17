@@ -1,5 +1,20 @@
 # 開發過程紀錄
 
+## 2026-12-17 - v1.6.2
+
+### 目標
+允許編輯器捲動超過文件末行，使最後一行可捲動至視窗第一行、下方留白。
+
+### 變更
+- `src/MyNotepad/UI/ScintillaEditorFactory.cs`：於 `Create` 與 `ApplySettings` 設定 `EndAtLastLine = false`。
+- `Directory.Build.props`、`README.md`、`CHANGELOG.md`、`RELEASE_NOTES.md`：版本更新至 `1.6.2`。
+
+### 問題與解法
+- Scintilla 預設 `EndAtLastLine = true`，最大垂直捲動位置停在最後一行位於視窗底部 → 明確設為 `false` 以開放末行下方留白捲動範圍。
+
+### 待辦
+- 無。
+
 ## 2026-12-16 - v1.6.1
 
 ### 目標

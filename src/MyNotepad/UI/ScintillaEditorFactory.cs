@@ -44,7 +44,8 @@ public static class ScintillaEditorFactory
             VirtualSpaceOptions = VirtualSpace.RectangularSelection,
             IndentationGuides = IndentView.LookBoth,
             BufferedDraw = true,
-            Technology = Technology.DirectWrite
+            Technology = Technology.DirectWrite,
+            EndAtLastLine = false
         };
 
         // Disable Scintilla's built-in Ctrl+S / Ctrl+F / Ctrl+H / Ctrl+W / Ctrl+N / Ctrl+O / Ctrl+G
@@ -77,6 +78,7 @@ public static class ScintillaEditorFactory
         editor.WrapMode = (!doc.IsLargeFileMode && settings.WordWrap) ? WrapMode.Word : WrapMode.None;
         editor.ViewWhitespace = settings.ShowWhitespace ? WhitespaceMode.VisibleAlways : WhitespaceMode.Invisible;
         editor.ViewEol = settings.ShowEndOfLine;
+        editor.EndAtLastLine = false;
         editor.TabWidth = settings.TabWidth;
         editor.UseTabs = !settings.UseSpacesForTabs;
         editor.Zoom = Math.Clamp(settings.EditorZoom, -10, 20);
